@@ -12,6 +12,7 @@ import numpy as np
 
 from src.pipeline.etf_universe import ETF_UNIVERSE, ETFMeta
 from src.agents.macro import MacroBriefing
+from src.agents.portfolio import resolve_macro_tilt
 
 
 ETF_META_MAP = {e.ticker: e for e in ETF_UNIVERSE}
@@ -23,11 +24,13 @@ def generate_etf_advise_thesis(
     macro_briefing: MacroBriefing,
     close_price: float,
     as_of_date: str,
-    action: str = "BUY"
+    action: str = "BUY",
+    use_llm: bool = True
 ) -> Dict[str, Any]:
     """
     Synthesizes a boardroom-grade, concise 2-3 sentence AI Mini-Thesis in English
     for any selected ETF in Advise mode, tailored to BUY or SELL actions.
+    Uses live LLM via `llm_router` when available, with instant deterministic fallback.
     """
     meta = ETF_META_MAP.get(ticker)
     full_name = meta.full_name if meta else ticker
@@ -57,8 +60,8 @@ def generate_etf_advise_thesis(
         roc_21 = 0.0
         roc_63 = 0.0
 
-    # Macro thematic tilt
-    macro_tilt = macro_briefing.theme_macro_tilts.get(theme, 0.0)
+    # Macro thematic tilt via canonical 20-theme -> 7-cluster mapping (with inverse sign handling)
+    macro_tilt = resolve_macro_tilt(ticker, meta, macro_briefing.theme_macro_tilts)
     regime = macro_briefing.macro_regime
     clean_action = str(action).upper() if action else "BUY"
 
@@ -104,6 +107,51 @@ def generate_etf_advise_thesis(
             risk_note = "Volatility profile remains within baseline risk parameters."
 
     executive_mini_thesis = f"{tech_sentence} {macro_sentence} {risk_note}"
+    synthesis_mode = "DETERMINISTIC_FALLBACK"
+    llm_model = "deterministic"
+
+    if use_llm:
+        try:
+            from src.pipeline.llm_router import invoke_text
+
+            top_cat = (
+                macro_briefing.headline_stream.top_breaking_catalysts[0]
+                if macro_briefing.headline_stream.top_breaking_catalysts
+                else "Balanced macro conditions"
+            )
+            dist_note = (
+                "Distributing ETF (monitor ex-dividend dates)"
+                if (meta and getattr(meta, "distribution_policy", "ACC") == "DIST")
+                else "Accumulating ETF"
+            )
+            cop_sys = (
+                "You are the Belfius ReBel AI Advisory Copilot assisting a retail/private investor in Mode Advise. "
+                "Write a sharp, natural 2-3 sentence institutional Mini-Thesis in English explaining the proposed BUY or SELL action. "
+                "STRICT RULE: Only cite exact metrics provided; never fabricate numbers; keep under 65 words."
+            )
+            cop_user = (
+                f"Action: {clean_action} | ETF: {ticker} ({full_name}) | Theme: {theme} | {dist_note}\n"
+                f"As-of T-1 Close ({as_of_date}): EUR {close_price:.2f}\n"
+                f"Technical ML (85% weight): RF Outperform Prob={rf_prob*100:.1f}%, Trend={trend}, "
+                f"14d RSI={rsi_14:.1f}, 21d ROC={roc_21:+.1f}%, 63d ROC={roc_63:+.1f}%\n"
+                f"Macro Context (15% weight): Regime={regime}, Theme Macro Tilt={macro_tilt:+.2f}, "
+                f"Blended Conviction={advise_conviction:+.3f}, Top Catalyst: {top_cat}"
+            )
+            llm_txt, meta_info = invoke_text(
+                system_prompt=cop_sys,
+                user_prompt=cop_user,
+                agent_name="advisory_copilot",
+                cache_key=f"adv_thesis_{ticker}_{as_of_date}_{clean_action}",
+                ttl_seconds=1800,
+                temperature=0.2,
+                max_output_tokens=160,
+            )
+            if llm_txt:
+                executive_mini_thesis = llm_txt
+                synthesis_mode = meta_info.get("mode", "LLM_LIVE")
+                llm_model = meta_info.get("model", "gemini-3.5-flash")
+        except Exception:
+            pass
 
     return {
         "ticker": ticker,
@@ -120,5 +168,7 @@ def generate_etf_advise_thesis(
         "roc_21d_pct": round(roc_21, 2),
         "roc_63d_pct": round(roc_63, 2),
         "macro_tilt": round(macro_tilt, 2),
+        "synthesis_mode": synthesis_mode,
+        "llm_model": llm_model,
         "executive_mini_thesis": executive_mini_thesis
     }

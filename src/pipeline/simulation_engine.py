@@ -75,13 +75,21 @@ class SimulationEngine:
         else:
             dates = [str(d.date()) for d in df.index]
 
-        # Ensure real-time calendar dates up to current system date (e.g. 2026-11-22) are selectable
-        today_str = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
-        if dates and today_str > dates[-1]:
-            cur_date = datetime.date.fromisoformat(dates[-1]) + datetime.timedelta(days=1)
-            target_date = datetime.date.fromisoformat(today_str)
-            while cur_date <= target_date:
-                dates.append(str(cur_date))
+        # Ensure real-time weekday trading dates up to current system date (and next Monday if weekend) are selectable
+        today_dt = datetime.datetime.now(datetime.timezone.utc).date()
+        if dates:
+            last_d = datetime.date.fromisoformat(dates[-1])
+            cur_date = last_d + datetime.timedelta(days=1)
+            # Allow selecting up to today (or next official QDC trading weekday if within 3 days)
+            end_horizon = today_dt
+            if today_dt.weekday() >= 4:  # Fri/Sat/Sun -> allow selecting upcoming Monday session (e.g. Mon Dec 7)
+                days_to_mon = (7 - today_dt.weekday()) % 7
+                if days_to_mon == 0:
+                    days_to_mon = 3
+                end_horizon = max(end_horizon, today_dt + datetime.timedelta(days=days_to_mon))
+            while cur_date <= end_horizon:
+                if cur_date.weekday() < 5:  # Mon-Fri only (no Saturday/Sunday)
+                    dates.append(str(cur_date))
                 cur_date += datetime.timedelta(days=1)
         return dates
 
@@ -238,20 +246,26 @@ class SimulationEngine:
         return self.interaction_mode
 
     def update_mtm(self) -> float:
-        """Updates Mark-to-Market using prices available up to as_of_market_date."""
+        """
+        Updates Mark-to-Market using the latest available closing prices strictly <= as_of_market_date.
+        Never drops held equity value to cash-only if as_of_market_date falls on a holiday or non-index date.
+        """
         df = self.get_prices()
-        if df.empty or self.as_of_market_date not in df.index:
-            return self.ledger.cash
+        fallback_nav = self.ledger.cash + sum(p.market_value for p in self.ledger.positions.values())
+        if df.empty:
+            return fallback_nav
 
-        date_slice = df.loc[:self.as_of_market_date]
+        date_slice = df.loc[:self.as_of_market_date] if self.as_of_market_date else df
         if date_slice.empty:
-            return self.ledger.cash
+            return fallback_nav
 
         current_prices = {
             col: float(date_slice[col].dropna().iloc[-1])
             for col in date_slice.columns
             if not date_slice[col].dropna().empty
         }
+        if not current_prices:
+            return fallback_nav
         return self.ledger.mark_to_market(current_prices)
 
     def get_market_close_prices(self, as_of_date: Optional[str] = None) -> Dict[str, float]:

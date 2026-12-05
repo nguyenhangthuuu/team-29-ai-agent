@@ -161,25 +161,49 @@ def analyze_central_bank_text(text: str) -> Dict[str, float]:
 FED_CACHE_FILE = Path("data/central_bank_cache.json")
 ECB_CACHE_FILE = Path("data/ecb_central_bank_cache.json")
 
-def fetch_live_fed_communication() -> Dict[str, str]:
+def _is_pub_date_after_reference(pub_date_str: str, reference_date: Optional[str]) -> bool:
+    """Returns True if pub_date_str is strictly after reference_date (anti-lookahead guard)."""
+    if not reference_date or not pub_date_str:
+        return False
+    try:
+        ref_dt = datetime.fromisoformat(str(reference_date).strip()[:10]).replace(
+            hour=23, minute=59, second=59, tzinfo=timezone.utc
+        )
+        try:
+            pub_dt = email.utils.parsedate_to_datetime(str(pub_date_str))
+        except Exception:
+            pub_dt = datetime.fromisoformat(str(pub_date_str).replace("Z", "+00:00"))
+        if pub_dt.tzinfo is None:
+            pub_dt = pub_dt.replace(tzinfo=timezone.utc)
+        return pub_dt > ref_dt
+    except Exception:
+        return False
+
+
+def fetch_live_fed_communication(reference_date: Optional[str] = None) -> Dict[str, str]:
     """
     Automatically checks the Federal Reserve RSS feed for new releases.
     Extracts statements, minutes, or reports, and updates local cache.
+    Anti-lookahead guard: rejects live RSS items published strictly after `reference_date`.
     """
     FED_CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
     
-    fallback_data = {
-        "source": "Federal Reserve Semi-Annual Monetary Policy Baseline",
-        "pub_date": "2026-11-18",
-        "title": "Monetary Policy Report & FOMC Baseline",
-        "text": (
-            "The Federal Reserve remains committed to returning inflation to its 2 percent objective. "
-            "Labor market conditions have cooled from their previously overheated state but remain solid. "
-            "Inflation has eased substantially over the past year though it remains somewhat elevated. "
-            "Economic activity has continued to expand at a solid pace. The Committee decided to maintain "
-            "the target range for the federal funds rate in restrictive territory until it has gained greater confidence."
-        )
-    }
+    try:
+        from src.agents.news_event import get_central_bank_artifact
+        _fed_art, _ = get_central_bank_artifact("FED", reference_date=reference_date)
+        fallback_data = {
+            "source": f"Federal Reserve Official Local PDF ({_fed_art.local_pdf_path or 'archived'})",
+            "pub_date": _fed_art.pub_date,
+            "title": _fed_art.title,
+            "text": _fed_art.executive_summary or _fed_art.full_text_excerpt,
+        }
+    except Exception:
+        fallback_data = {
+            "source": "Federal Reserve Official Report (PDF sync required)",
+            "pub_date": reference_date or "2026-10-28",
+            "title": "FOMC Monetary Policy Statement",
+            "text": "",
+        }
 
     rss_url = "https://www.federalreserve.gov/feeds/press_monetary.xml"
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
@@ -203,6 +227,8 @@ def fetch_live_fed_communication() -> Dict[str, str]:
                     with open(FED_CACHE_FILE, "r", encoding="utf-8") as f:
                         cached = json.load(f)
                     if cached.get("link") == latest_link and len(cached.get("text", "")) > 500:
+                        if _is_pub_date_after_reference(cached.get("pub_date", ""), reference_date):
+                            return fallback_data
                         return cached
                 except Exception:
                     pass
@@ -236,37 +262,46 @@ def fetch_live_fed_communication() -> Dict[str, str]:
                 }
                 with open(FED_CACHE_FILE, "w", encoding="utf-8") as f:
                     json.dump(fresh_data, f, indent=2)
+                if _is_pub_date_after_reference(fresh_data.get("pub_date", ""), reference_date):
+                    return fallback_data
                 return fresh_data
 
     except Exception:
         if FED_CACHE_FILE.exists():
             try:
                 with open(FED_CACHE_FILE, "r", encoding="utf-8") as f:
-                    return json.load(f)
+                    cached = json.load(f)
+                if not _is_pub_date_after_reference(cached.get("pub_date", ""), reference_date):
+                    return cached
             except Exception:
                 pass
 
     return fallback_data
 
-def fetch_live_ecb_communication() -> Dict[str, str]:
+def fetch_live_ecb_communication(reference_date: Optional[str] = None) -> Dict[str, str]:
     """
     Automatically checks the European Central Bank (ECB) RSS press feed for new releases.
     Filters for monetary policy decisions, financial stability reviews, and speeches.
+    Anti-lookahead guard: rejects live RSS items published strictly after `reference_date`.
     """
     ECB_CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
 
-    fallback_data = {
-        "source": "ECB Monetary Policy Statement & Financial Stability Baseline",
-        "pub_date": "2026-11-18",
-        "title": "ECB Governing Council Policy Statement & Financial Stability Review",
-        "text": (
-            "The Governing Council decided to keep the key ECB interest rates unchanged. "
-            "The incoming information on inflation shows that the disinflationary process is well on track. "
-            "Inflation has eased substantially, though domestic inflation remains somewhat elevated as wage "
-            "pressures adjust with a lag. Economic activity in the euro area faces headwinds, with subdued domestic "
-            "demand and tight financing conditions. Geoeconomic tensions and fiscal imbalances weigh on the financial stability outlook."
-        )
-    }
+    try:
+        from src.agents.news_event import get_central_bank_artifact
+        _ecb_art, _ = get_central_bank_artifact("ECB", reference_date=reference_date)
+        fallback_data = {
+            "source": f"ECB Official Local PDF ({_ecb_art.local_pdf_path or 'archived'})",
+            "pub_date": _ecb_art.pub_date,
+            "title": _ecb_art.title,
+            "text": _ecb_art.executive_summary or _ecb_art.full_text_excerpt,
+        }
+    except Exception:
+        fallback_data = {
+            "source": "ECB Official Report (PDF sync required)",
+            "pub_date": reference_date or "2026-11-15",
+            "title": "ECB Financial Stability Review / Economic Bulletin",
+            "text": "",
+        }
 
     rss_url = "https://www.ecb.europa.eu/rss/press.html"
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
@@ -295,6 +330,8 @@ def fetch_live_ecb_communication() -> Dict[str, str]:
                     with open(ECB_CACHE_FILE, "r", encoding="utf-8") as f:
                         cached = json.load(f)
                     if cached.get("link") == latest_link and len(cached.get("text", "")) > 500:
+                        if _is_pub_date_after_reference(cached.get("pub_date", ""), reference_date):
+                            return fallback_data
                         return cached
                 except Exception:
                     pass
@@ -342,13 +379,17 @@ def fetch_live_ecb_communication() -> Dict[str, str]:
                 }
                 with open(ECB_CACHE_FILE, "w", encoding="utf-8") as f:
                     json.dump(fresh_data, f, indent=2)
+                if _is_pub_date_after_reference(fresh_data.get("pub_date", ""), reference_date):
+                    return fallback_data
                 return fresh_data
 
     except Exception:
         if ECB_CACHE_FILE.exists():
             try:
                 with open(ECB_CACHE_FILE, "r", encoding="utf-8") as f:
-                    return json.load(f)
+                    cached = json.load(f)
+                if not _is_pub_date_after_reference(cached.get("pub_date", ""), reference_date):
+                    return cached
             except Exception:
                 pass
 
@@ -410,32 +451,39 @@ def fetch_live_headlines(
     if cache_key in _HEADLINES_MEMORY_CACHE and (now_ts - _HEADLINES_MEMORY_CACHE[cache_key][0] < 900):
         return _HEADLINES_MEMORY_CACHE[cache_key][1]
 
-    # Check disk cache if recent (30 min TTL)
-    if HEADLINES_CACHE_FILE.exists():
+    HEADLINES_CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    now = datetime.now(timezone.utc)
+    start_dt, end_dt, window_desc, notification = parse_timeframe_window(reference_date, lookback_days=lookback_days)
+    ref_day_str = end_dt.strftime("%Y-%m-%d")
+
+    # Only poll live web feeds (or reuse live disk cache) if close date T is recent (within 3 days of now)
+    is_live_window = (now - end_dt).total_seconds() < 3 * 86400
+
+    # Strict Anti-Lookahead Disk Cache Check: only reuse disk cache for live windows matching exact reference_date
+    if is_live_window and HEADLINES_CACHE_FILE.exists():
         try:
             mtime = HEADLINES_CACHE_FILE.stat().st_mtime
             if (now_ts - mtime) < 1800:
                 with open(HEADLINES_CACHE_FILE, "r", encoding="utf-8") as f_c:
                     cached_data = json.load(f_c)
-                    if "headlines" in cached_data and "metadata" in cached_data and len(cached_data["headlines"]) > 10:
+                    cached_ref = cached_data.get("metadata", {}).get("reference_date")
+                    if (
+                        cached_ref == ref_day_str
+                        and "headlines" in cached_data
+                        and "metadata" in cached_data
+                        and len(cached_data["headlines"]) > 10
+                    ):
                         res = (cached_data["headlines"], cached_data["metadata"])
                         _HEADLINES_MEMORY_CACHE[cache_key] = (now_ts, res)
                         return res
         except Exception:
             pass
 
-    HEADLINES_CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
-    now = datetime.now(timezone.utc)
-    start_dt, end_dt, window_desc, notification = parse_timeframe_window(reference_date, lookback_days=lookback_days)
-
     headers = {
         "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
     }
 
     raw_headlines: List[Dict[str, Any]] = []
-
-    # Only poll live web feeds if close date T is recent (within 3 days of now)
-    is_live_window = (now - end_dt).total_seconds() < 3 * 86400
 
     if is_live_window:
         # --- SOURCE A: Google News RSS (Multi-Topic Macro & Central Bank Streams) ---
@@ -603,6 +651,7 @@ def fetch_live_headlines(
         latest_timestamp_str = end_dt.isoformat()
 
     metadata = {
+        "reference_date": ref_day_str,
         "latest_timestamp": latest_timestamp_str,
         "latency_minutes": latency_minutes,
         "window_used": window_desc,
@@ -639,16 +688,19 @@ def fetch_live_headlines(
 # =====================================================================
 # IN-MEMORY TTL CACHES FOR LIGHTNING-FAST REBALANCING
 # =====================================================================
-_MARKET_INDICATORS_CACHE: Tuple[float, Dict[str, float]] = (0.0, {})
+_MARKET_INDICATORS_CACHE: Dict[str, Tuple[float, Dict[str, float]]] = {}
 _HEADLINES_MEMORY_CACHE: Dict[str, Tuple[float, Tuple[List[Dict[str, Any]], Dict[str, Any]]]] = {}
 _MACRO_BRIEFING_CACHE: Dict[str, Tuple[float, MacroBriefing]] = {}
 
-def fetch_market_macro_indicators() -> Dict[str, float]:
-    """Fetches yield curve, VIX, Oil, Gold, DXY, and EUR/USD with zero API cost, in-memory TTL, and robust fallback."""
-    global _MARKET_INDICATORS_CACHE
+def fetch_market_macro_indicators(as_of_date: Optional[str] = None) -> Dict[str, float]:
+    """
+    Fetches yield curve, VIX, Oil, Gold, DXY, and EUR/USD with zero API cost, per-date TTL cache,
+    and STRICT ANTI-LOOKAHEAD: when `as_of_date` is historical, downloads and slices strictly <= as_of_date.
+    """
+    cache_key = str(as_of_date)[:10] if as_of_date else "LIVE"
     now_ts = time.time()
-    if _MARKET_INDICATORS_CACHE[1] and (now_ts - _MARKET_INDICATORS_CACHE[0] < 900):  # 15 min TTL
-        return _MARKET_INDICATORS_CACHE[1]
+    if cache_key in _MARKET_INDICATORS_CACHE and (now_ts - _MARKET_INDICATORS_CACHE[cache_key][0] < 900):
+        return _MARKET_INDICATORS_CACHE[cache_key][1]
 
     symbols = {
         "VIX": "^VIX",
@@ -667,9 +719,29 @@ def fetch_market_macro_indicators() -> Dict[str, float]:
         "EURUSD": 1.0845
     }
     try:
-        raw = yf.download(list(symbols.values()), period="5d", progress=False, timeout=3)
+        use_historical = False
+        target_dt = None
+        if as_of_date:
+            try:
+                target_dt = datetime.fromisoformat(str(as_of_date)[:10]).replace(tzinfo=timezone.utc)
+                if (datetime.now(timezone.utc) - target_dt).total_seconds() > 3 * 86400:
+                    use_historical = True
+            except Exception:
+                use_historical = False
+
+        if use_historical and target_dt is not None:
+            start_s = (target_dt - timedelta(days=12)).strftime("%Y-%m-%d")
+            end_s = (target_dt + timedelta(days=1)).strftime("%Y-%m-%d")
+            raw = yf.download(list(symbols.values()), start=start_s, end=end_s, progress=False, timeout=5)
+        else:
+            raw = yf.download(list(symbols.values()), period="5d", progress=False, timeout=3)
+
         close = raw["Close"] if "Close" in raw else raw
-        
+        if as_of_date and not close.empty:
+            if not isinstance(close.index, pd.DatetimeIndex):
+                close.index = pd.to_datetime(close.index)
+            close = close.loc[:str(as_of_date)[:10]]
+
         for name, sym in symbols.items():
             if sym in close.columns:
                 s = close[sym].dropna()
@@ -679,8 +751,8 @@ def fetch_market_macro_indicators() -> Dict[str, float]:
                         indicators[name] = round(val, 2)
     except Exception as e:
         print(f"Market macro indicators network notice: {e}. Using cached benchmark baselines.")
-        
-    _MARKET_INDICATORS_CACHE = (now_ts, indicators)
+
+    _MARKET_INDICATORS_CACHE[cache_key] = (now_ts, indicators)
     return indicators
 
 # =====================================================================
@@ -716,17 +788,20 @@ class HeadlineStreamAnalysis(BaseModel):
 
 class MacroBriefing(BaseModel):
     trading_date: str
-    macro_regime: str = Field(..., description="RISK_ON, RISK_OFF, STAGFLATION, or NEUTRAL")
+    macro_regime: str = Field(..., description="RISK_ON, HAWKISH_REPRICING, STAGFLATION, RISK_OFF, or NEUTRAL")
+    recommended_macro_weight: float = Field(0.15, ge=0.0, le=0.50, description="Dynamic macro conviction weight: 0.15 normal -> 0.25 stressed")
     market_sentiment_score: float = Field(..., ge=-1.0, le=1.0)
-    fed_hawkish_dovish_score: float = Field(..., ge=-1.0, le=1.0, description="Apel-Grimaldi Index: -1.0 (Dovish) to +1.0 (Hawkish)")
-    fed_uncertainty_score: float = Field(..., description="Fed Loughran-McDonald Uncertainty %")
-    ecb_hawkish_dovish_score: float = Field(..., ge=-1.0, le=1.0, description="ECB Apel-Grimaldi Index: -1.0 (Dovish) to +1.0 (Hawkish)")
-    ecb_uncertainty_score: float = Field(..., description="ECB Loughran-McDonald Uncertainty %")
-    transatlantic_policy_spread: float = Field(..., description="Transatlantic Spread: Fed HD Score - ECB HD Score")
-    headline_stream: HeadlineStreamAnalysis = Field(..., description="Quantified real-time market headline stream")
-    theme_macro_tilts: Dict[str, float] = Field(..., description="Granular bias (-1.0 to +1.0) for each of the ETF themes")
+    fed_hawkish_dovish_score: float = Field(..., ge=-1.0, le=1.0, description="HITL Reference: Fed Apel-Grimaldi Index / Tone Shift")
+    fed_uncertainty_score: float = Field(..., description="HITL Reference: Fed Loughran-McDonald Uncertainty %")
+    ecb_hawkish_dovish_score: float = Field(..., ge=-1.0, le=1.0, description="HITL Reference: ECB Apel-Grimaldi Index / Tone Shift")
+    ecb_uncertainty_score: float = Field(..., description="HITL Reference: ECB Loughran-McDonald Uncertainty %")
+    transatlantic_policy_spread: float = Field(..., description="Quantitative Transatlantic 2Y Spread (US 2Y - EUR 2Y, %)")
+    headline_stream: HeadlineStreamAnalysis = Field(..., description="HITL-ONLY qualitative headline summary (0% optimizer weight)")
+    theme_macro_tilts: Dict[str, float] = Field(..., description="Pure quantitative 10-cluster macro tilts (-1.0 to +1.0) — 0% news contamination")
     tail_risk_alerts: List[str]
     agent_limit_notification: Optional[str] = Field(None, description="Active limitation alert for the human in the loop")
+    macro_indicators: Optional[Dict[str, Any]] = Field(None, description="Full structured MacroIndicatorBriefing payload (ECB + FRED/ALFRED)")
+    qualitative_briefing: Optional[Dict[str, Any]] = Field(None, description="Full HITL-ONLY QualitativeNewsBriefing payload (Fed/ECB PDFs + Tone Shift + Headlines)")
     executive_summary: str
 
 # =====================================================================
@@ -743,6 +818,23 @@ THEME_KEYWORDS = {
     "Digital Assets": ["bitcoin", "crypto", "blockchain", "btc", "etf inflows", "ethereum"]
 }
 
+class _LLMThemeTilts(BaseModel):
+    technology: float = Field(0.0, ge=-0.30, le=0.30)
+    european_equities: float = Field(0.0, ge=-0.30, le=0.30)
+    emerging_markets: float = Field(0.0, ge=-0.30, le=0.30)
+    energy_and_commodities: float = Field(0.0, ge=-0.30, le=0.30)
+    precious_metals: float = Field(0.0, ge=-0.30, le=0.30)
+    defensive_sectors: float = Field(0.0, ge=-0.30, le=0.30)
+    digital_assets: float = Field(0.0, ge=-0.30, le=0.30)
+
+
+class _LLMHeadlineStreamPayload(BaseModel):
+    headline_sentiment_score: float = Field(..., ge=-1.0, le=1.0)
+    news_regime: str = Field(..., description="One of: HEADLINE_PANIC, RISK_EXPANSION, POLICY_UNCERTAINTY, NEUTRAL")
+    theme_tilts: _LLMThemeTilts
+    top_breaking_catalysts: List[str] = Field(default_factory=list)
+
+
 def analyze_headline_stream(
     headlines: List[Dict[str, Any]],
     metadata: Dict[str, Any]
@@ -750,11 +842,9 @@ def analyze_headline_stream(
     """
     Quantifies headline stream.
     Tiers:
-      1. If GEMINI_API_KEY available: One single batched structured call to Gemini 1.5 Flash.
+      1. Live LLM via centralized `llm_router` (Gemini 3.5 Flash primary + multi-model failover).
       2. Offline / Fallback: Deterministic Loughran-McDonald financial sentiment + keyword mapping.
     """
-    gemini_key = os.getenv("GEMINI_API_KEY")
-
     # Format headline sample for evaluation
     sample_headlines = headlines[:25]
     def _fmt_dt(d):
@@ -764,43 +854,63 @@ def analyze_headline_stream(
     headline_texts = [f"- [{h.get('source', 'News')}] {h.get('title', '')} ({_fmt_dt(h.get('dt', ''))})" for h in sample_headlines]
     joined_text = "\n".join(headline_texts) if headline_texts else "No breaking headlines collected in timeframe."
 
-    # --- TIER 1: GOOGLE GEMINI 1.5 FLASH (SINGLE BATCH CALL) ---
-    if gemini_key:
+    # --- TIER 1: CENTRALIZED LLM ROUTER (GEMINI 3.5 FLASH + MULTI-MODEL FAILOVER) ---
+    if sample_headlines:
         try:
-            from langchain_google_genai import ChatGoogleGenerativeAI
-            llm = ChatGoogleGenerativeAI(model="gemini-1.5-flash", temperature=0.1, google_api_key=gemini_key)
-            structured_llm = llm.with_structured_output(HeadlineStreamAnalysis)
+            from src.pipeline.llm_router import invoke_structured
 
-            prompt = f"""
-            You are the Senior Macro News Quant for an institutional ETF portfolio.
-            Analyze the following live financial headlines scraped from Sources A, B, and C:
-            
-            TIMEFRAME WINDOW: {metadata['window_used']}
-            LATEST SCRAPED TIMESTAMP: {metadata['latest_timestamp']} (Latency: {metadata['latency_minutes']} min ago)
-            NOTIFICATION: {metadata.get('notification')}
-
-            HEADLINES:
-            {joined_text}
-
-            TASK:
-            1. Output an overall headline_sentiment_score (-1.0 to +1.0).
-            2. Classify news_regime as HEADLINE_PANIC, RISK_EXPANSION, POLICY_UNCERTAINTY, or NEUTRAL.
-            3. Provide tactical delta adjustments (-0.30 to +0.30) for ETF themes:
-               Technology, European Equities, Emerging Markets, Energy & Commodities,
-               Precious Metals, Defensive Sectors, Digital Assets.
-            4. Identify top 2-3 breaking macro catalysts.
-            Ensure fields match the exact metadata provided.
-            """
-            result = structured_llm.invoke(prompt)
-            # Guarantee metadata preservation
-            result.latest_scraped_timestamp = metadata["latest_timestamp"]
-            result.news_latency_minutes = metadata["latency_minutes"]
-            result.timeframe_window_used = metadata["window_used"]
-            result.timeframe_notification = metadata.get("notification")
-            result.total_headlines_analyzed = len(sample_headlines)
-            return result
+            system_prompt = (
+                "You are the Senior Macro News Quant for Belfius Asset Management. "
+                "Analyze the batch of financial headlines with rigorous economic transmission reasoning "
+                "(do NOT do naive keyword counting; resolve contrastive clauses accurately)."
+            )
+            user_prompt = (
+                f"TIMEFRAME WINDOW: {metadata['window_used']}\n"
+                f"LATEST SCRAPED TIMESTAMP: {metadata['latest_timestamp']} (Latency: {metadata['latency_minutes']} min ago)\n\n"
+                f"HEADLINES ({len(sample_headlines)} items):\n{joined_text}\n\n"
+                "TASK:\n"
+                "1. Output overall headline_sentiment_score in [-1.0, +1.0].\n"
+                "2. Classify news_regime as exactly one of: HEADLINE_PANIC, RISK_EXPANSION, POLICY_UNCERTAINTY, NEUTRAL.\n"
+                "3. Output tactical delta adjustments in [-0.30, +0.30] for all 7 theme_tilts fields.\n"
+                "4. List top 2-3 most market-moving macro catalysts (concise strings)."
+            )
+            cache_k = f"macro_hl_{metadata.get('reference_date', '')}_{metadata.get('window_used', '')}_{len(sample_headlines)}"
+            llm_out, _meta = invoke_structured(
+                schema=_LLMHeadlineStreamPayload,
+                system_prompt=system_prompt,
+                user_prompt=user_prompt,
+                agent_name="macro_headline_stream",
+                cache_key=cache_k,
+                ttl_seconds=900,
+                temperature=0.1,
+            )
+            if llm_out is not None:
+                valid_regimes = {"HEADLINE_PANIC", "RISK_EXPANSION", "POLICY_UNCERTAINTY", "NEUTRAL"}
+                clean_regime = llm_out.news_regime.strip().upper()
+                if clean_regime not in valid_regimes:
+                    clean_regime = "POLICY_UNCERTAINTY"
+                tilts_map = {
+                    "Technology": round(float(np.clip(llm_out.theme_tilts.technology, -0.30, 0.30)), 2),
+                    "European Equities": round(float(np.clip(llm_out.theme_tilts.european_equities, -0.30, 0.30)), 2),
+                    "Emerging Markets": round(float(np.clip(llm_out.theme_tilts.emerging_markets, -0.30, 0.30)), 2),
+                    "Energy & Commodities": round(float(np.clip(llm_out.theme_tilts.energy_and_commodities, -0.30, 0.30)), 2),
+                    "Precious Metals": round(float(np.clip(llm_out.theme_tilts.precious_metals, -0.30, 0.30)), 2),
+                    "Defensive Sectors": round(float(np.clip(llm_out.theme_tilts.defensive_sectors, -0.30, 0.30)), 2),
+                    "Digital Assets": round(float(np.clip(llm_out.theme_tilts.digital_assets, -0.30, 0.30)), 2),
+                }
+                return HeadlineStreamAnalysis(
+                    headline_sentiment_score=round(float(np.clip(llm_out.headline_sentiment_score, -1.0, 1.0)), 2),
+                    news_regime=clean_regime,
+                    theme_headline_tilts=tilts_map,
+                    top_breaking_catalysts=(llm_out.top_breaking_catalysts or [sample_headlines[0]["title"]])[:3],
+                    total_headlines_analyzed=len(sample_headlines),
+                    latest_scraped_timestamp=metadata["latest_timestamp"],
+                    news_latency_minutes=metadata["latency_minutes"],
+                    timeframe_window_used=metadata["window_used"],
+                    timeframe_notification=metadata.get("notification"),
+                )
         except Exception as e:
-            print(f"Gemini Headline Stream note: {e}. Falling back to deterministic quant engine.")
+            print(f"LLM Headline Stream note: {e}. Falling back to deterministic quant engine.")
 
     # --- TIER 2: DETERMINISTIC ACADEMIC QUANT ENGINE (100% OFFLINE & $0 COST) ---
     pos_score_total = 0
@@ -869,140 +979,102 @@ def analyze_headline_stream(
 # =====================================================================
 
 def evaluate_macro_agent(
-    trading_date: str = "2026-11-20",
-    reference_date: Optional[str] = None
+    trading_date: str = "2026-12-07",
+    reference_date: Optional[str] = None,
+    use_alfred_vintage: bool = False,
+    include_qualitative_hitl: bool = True,
 ) -> MacroBriefing:
     """
-    Main entry point for the Macro & News Agent.
-    Synthesizes:
-      1. Central bank policy reports (Fed + ECB via Live RSS)
-      2. Quantified headline sentiment stream (Sources A, B, C) with strict anti-lookahead timeframe filtering
-      3. Real-time / historical market indicators (VIX, 10Y Yield, Oil, Gold, DXY, EUR/USD)
+    Unified backwards-compatible orchestrator facade enforcing strict separation of concerns:
+      1. Quantitative Macro Indicator Agent (`src/agents/macro_indicator.py`):
+         - 100% Structured Hard Data (ECB EST + ECB YC + ECB MMSR + FRED/ALFRED + Market Barometers).
+         - Solely drives `macro_regime`, `recommended_macro_weight` (15% -> 25%), `transatlantic_policy_spread`,
+           and `theme_macro_tilts` fed into `PortfolioManagerAgent`.
+      2. Qualitative Policy & News Agent (`src/agents/news_event.py`):
+         - Strictly HITL-ONLY (0% optimizer weight!).
+         - Archives latest official Fed & ECB PDFs locally, uses their verbatim Executive Summary / Summary
+           as offline fallback, computes 4-axis Redline Tone Shift + Policy-Market Divergence, and classifies
+           headlines by Theme, Direction, Transmission Channel, and Priced-In status.
     """
-    ref_date = reference_date or trading_date
-    cache_key = f"{trading_date}_{ref_date}"
+    from src.agents.macro_indicator import evaluate_macro_indicator_agent
+    from src.agents.news_event import evaluate_qualitative_news_agent
+
+    ref_date = str(reference_date or trading_date)[:10]
+    cache_key = f"{trading_date}_{ref_date}_{use_alfred_vintage}_{include_qualitative_hitl}"
     now_ts = time.time()
     if cache_key in _MACRO_BRIEFING_CACHE and (now_ts - _MACRO_BRIEFING_CACHE[cache_key][0] < 900):
         return _MACRO_BRIEFING_CACHE[cache_key][1]
 
-    # 1. Quantify Unstructured Fed Text
-    fed_docs = fetch_live_fed_communication()
-    fed_metrics = analyze_central_bank_text(fed_docs["text"])
-    fed_hd = fed_metrics["hawkish_dovish_index"]
-    fed_uncert = fed_metrics["lm_uncertainty_pct"]
-
-    # 2. Quantify Unstructured ECB Text
-    ecb_docs = fetch_live_ecb_communication()
-    ecb_metrics = analyze_central_bank_text(ecb_docs["text"])
-    ecb_hd = ecb_metrics["hawkish_dovish_index"]
-    ecb_uncert = ecb_metrics["lm_uncertainty_pct"]
-
-    # 3. Transatlantic Policy Spread
-    transatlantic_spread = round(float(fed_hd - ecb_hd), 2)
-
-    # 4. Ingest and Quantify Headline Stream (Sources A, B, C with strict anti-lookahead limits)
-    headlines, headline_meta = fetch_live_headlines(reference_date=ref_date)
-    headline_analysis = analyze_headline_stream(headlines, headline_meta)
-
-    # 5. Ingest Quantitative Market Indicators
-    market_indicators = fetch_market_macro_indicators()
-    vix = market_indicators.get("VIX", 16.0)
-    us10y = market_indicators.get("US10Y", 4.30)
-    brent = market_indicators.get("BRENT", 75.0)
-    dxy = market_indicators.get("DXY", 104.0)
-    eurusd = market_indicators.get("EURUSD", 1.08)
-
-    # 6. Synthesize Macro Regime
-    combined_hawk = max(fed_hd, ecb_hd)
-    if vix > 22.0 or (combined_hawk > 0.4 and us10y > 4.6) or headline_analysis.news_regime == "HEADLINE_PANIC":
-        regime = "RISK_OFF"
-        sentiment = -0.40
-        tail_risks = [
-            f"Elevated VIX ({vix:.1f}) and Hawkish monetary stance indicate tightening liquidity. Avoid daily leveraged ETFs."
-        ]
-    elif vix < 16.0 and combined_hawk <= 0.25 and headline_analysis.headline_sentiment_score >= 0.0:
-        regime = "RISK_ON"
-        sentiment = 0.50
-        tail_risks = [
-            "Low volatility and balanced monetary policy support equity momentum; monitor sudden rate repricing."
-        ]
-    else:
-        regime = "NEUTRAL"
-        sentiment = 0.15
-        tail_risks = [
-            "Moderated economic growth; transatlantic central bank communication indicates steady rotational trading."
-        ]
-
-    # Check ECB Financial Stability Alert
-    ecb_text_lower = ecb_docs["text"].lower()
-    if any(k in ecb_text_lower for k in ["fiscal imbalances", "ai valuations", "geoeconomic tensions"]):
-        tail_risks.append(
-            "ECB Financial Stability Review warns of AI valuation sensitivity, sovereign fiscal imbalances, and geoeconomic tensions; maintain strict concentration caps."
-        )
-
-    # Check Breaking Headline Alerts
-    if headline_analysis.news_regime == "HEADLINE_PANIC" and headline_analysis.top_breaking_catalysts:
-        tail_risks.append(
-            f"Breaking News Catalyst: {headline_analysis.top_breaking_catalysts[0]} (News Latency: {headline_analysis.news_latency_minutes} min)."
-        )
-
-    # Attach Human-in-the-Loop Agent Limitation Notification if timeframe was clamped
-    limit_notification = headline_analysis.timeframe_notification
-    if limit_notification:
-        tail_risks.insert(0, f"📢 {limit_notification}")
-
-    # Base structural theme tilts
-    if transatlantic_spread > 0.15:
-        eu_tilt = 0.40
-    elif ecb_hd < 0.0:
-        eu_tilt = 0.35
-    elif eurusd >= 1.07:
-        eu_tilt = 0.25
-    else:
-        eu_tilt = 0.10
-
-    structural_tilts = {
-        "Technology": 0.45 if (regime == "RISK_ON" and fed_hd <= 0.3) else -0.15,
-        "European Equities": eu_tilt,
-        "Emerging Markets": -0.20 if dxy > 104.5 else 0.25,
-        "Energy & Commodities": 0.30 if brent > 80.0 else -0.05,
-        "Precious Metals": 0.40 if (regime == "RISK_OFF" or fed_hd < -0.1 or ecb_uncert > 1.5) else 0.10,
-        "Defensive Sectors": 0.45 if regime == "RISK_OFF" else 0.15,
-        "Digital Assets": 0.35 if (regime == "RISK_ON" and vix < 18) else -0.30
-    }
-
-    # Blend Headline Tactical Deltas (Sensitivity beta = 0.35)
-    final_theme_tilts = {}
-    for theme, base_t in structural_tilts.items():
-        tactical_delta = headline_analysis.theme_headline_tilts.get(theme, 0.0)
-        blended = base_t + (0.35 * tactical_delta)
-        final_theme_tilts[theme] = round(float(np.clip(blended, -1.0, 1.0)), 2)
-
-    # Executive Summary with Latency & Timeframe notification
-    summary = (
-        f"Transatlantic Policy Analysis: Fed Apel-Grimaldi HD={fed_hd:+.2f} (Uncertainty {fed_uncert:.1f}%), "
-        f"ECB Apel-Grimaldi HD={ecb_hd:+.2f} (Uncertainty {ecb_uncert:.1f}%), Spread={transatlantic_spread:+.2f}. "
-        f"Headline Stream (Sources A, B, C; {headline_analysis.total_headlines_analyzed} items): Sentiment={headline_analysis.headline_sentiment_score:+.2f} "
-        f"({headline_analysis.news_regime}, Latency={headline_analysis.news_latency_minutes}m). "
-        f"Coupled with VIX at {vix:.1f}, macro state is {regime}."
+    # 1. Quantitative Macro Indicator Agent (100% Optimizer Authority — Zero News Noise)
+    quant = evaluate_macro_indicator_agent(
+        trading_date=trading_date,
+        as_of_date=ref_date,
+        use_alfred_vintage=use_alfred_vintage,
     )
-    if limit_notification:
-        summary = f"[{limit_notification}]\n\n" + summary
+
+    # 2. Qualitative Policy & News Agent (0% Optimizer Weight — HITL Decision Support Only)
+    if include_qualitative_hitl:
+        qual = evaluate_qualitative_news_agent(
+            as_of_date=ref_date,
+            us_2y_5d_bps=quant.us_2y_5d_bps,
+            eur_2y_5d_bps=quant.eur_2y_5d_bps,
+            use_llm=True,
+            fetch_headlines=True,
+        )
+        fed_hd = qual.fed_report.hawkish_dovish_score
+        fed_uncert = qual.fed_report.uncertainty_pct
+        ecb_hd = qual.ecb_report.hawkish_dovish_score
+        ecb_uncert = qual.ecb_report.uncertainty_pct
+        hl_stream = HeadlineStreamAnalysis(
+            headline_sentiment_score=qual.headline_sentiment_score,
+            news_regime=qual.news_regime,
+            theme_headline_tilts={k: 0.0 for k in quant.theme_macro_tilts},  # Strictly 0.0 (decoupled from optimizer)
+            top_breaking_catalysts=qual.top_event_clusters,
+            total_headlines_analyzed=qual.total_headlines_analyzed,
+            latest_scraped_timestamp=qual.latest_scraped_timestamp,
+            news_latency_minutes=qual.news_latency_minutes,
+            timeframe_window_used=qual.timeframe_window_used,
+            timeframe_notification=qual.timeframe_notification,
+        )
+        tail_risks = list(quant.tail_risk_alerts) + list(qual.binary_event_alerts)
+        limit_notification = qual.timeframe_notification
+        qual_dump = qual.model_dump()
+        summary = f"{quant.executive_summary}\n\n{qual.hitl_executive_brief}"
+    else:
+        fed_hd = fed_uncert = ecb_hd = ecb_uncert = 0.0
+        hl_stream = HeadlineStreamAnalysis(
+            headline_sentiment_score=0.0,
+            news_regime="NEUTRAL",
+            theme_headline_tilts={k: 0.0 for k in quant.theme_macro_tilts},
+            top_breaking_catalysts=[],
+            total_headlines_analyzed=0,
+            latest_scraped_timestamp=ref_date,
+            news_latency_minutes=0.0,
+            timeframe_window_used=ref_date,
+            timeframe_notification=None,
+        )
+        tail_risks = list(quant.tail_risk_alerts)
+        limit_notification = None
+        qual_dump = None
+        summary = quant.executive_summary
 
     briefing = MacroBriefing(
         trading_date=trading_date,
-        macro_regime=regime,
-        market_sentiment_score=sentiment,
-        fed_hawkish_dovish_score=fed_hd,
-        fed_uncertainty_score=fed_uncert,
-        ecb_hawkish_dovish_score=ecb_hd,
-        ecb_uncertainty_score=ecb_uncert,
-        transatlantic_policy_spread=transatlantic_spread,
-        headline_stream=headline_analysis,
-        theme_macro_tilts=final_theme_tilts,
+        macro_regime=quant.macro_regime,
+        recommended_macro_weight=quant.recommended_macro_weight,
+        market_sentiment_score=quant.market_sentiment_score,
+        fed_hawkish_dovish_score=round(float(np.clip(fed_hd, -1.0, 1.0)), 3),
+        fed_uncertainty_score=round(float(fed_uncert), 2),
+        ecb_hawkish_dovish_score=round(float(np.clip(ecb_hd, -1.0, 1.0)), 3),
+        ecb_uncertainty_score=round(float(ecb_uncert), 2),
+        transatlantic_policy_spread=quant.transatlantic_2y_spread,
+        headline_stream=hl_stream,
+        theme_macro_tilts=quant.theme_macro_tilts,  # Pure Quantitative Hard-Data Tilts ONLY!
         tail_risk_alerts=tail_risks,
         agent_limit_notification=limit_notification,
-        executive_summary=summary
+        macro_indicators=quant.model_dump(),
+        qualitative_briefing=qual_dump,
+        executive_summary=summary,
     )
     _MACRO_BRIEFING_CACHE[cache_key] = (now_ts, briefing)
     return briefing

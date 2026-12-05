@@ -351,10 +351,20 @@
         </label>
       </div>
 
-      <div class="flex items-center space-x-2.5">
+      <div class="flex items-center space-x-2">
+        <button onclick="refreshMarketData()" id="btn-refresh-data" title="Download latest Xetra/Brussels/Milan EUR close prices and update ML model" class="px-3 py-1.5 rounded border border-sky-600/70 bg-sky-950/40 hover:bg-sky-900/60 text-sky-300 font-medium transition flex items-center space-x-1.5 shadow">
+          <i data-lucide="download-cloud" class="w-3.5 h-3.5"></i>
+          <span>Refresh Prices</span>
+        </button>
+
         <button onclick="runRebalance()" id="btn-rebalance" class="px-3.5 py-1.5 rounded bg-belfius hover:bg-belfius-hover text-white font-medium transition flex items-center space-x-1.5 shadow">
           <i data-lucide="refresh-cw" class="w-3.5 h-3.5" id="rebalance-icon"></i>
           <span>Run Multi-Agent Allocation</span>
+        </button>
+
+        <button onclick="openOrderTicketModal()" id="btn-export-ticket" title="Export exact Belfius QDC Order Form ticket (ISIN, Exchange, T-1 Close, EUR, Fractional Units)" class="px-3 py-1.5 rounded border border-amber-500/70 bg-amber-950/40 hover:bg-amber-900/60 text-amber-300 font-medium transition flex items-center space-x-1.5 shadow">
+          <i data-lucide="file-spreadsheet" class="w-3.5 h-3.5"></i>
+          <span>Belfius Ticket</span>
         </button>
 
         <button onclick="executeOrders()" id="btn-execute" class="px-4 py-1.5 rounded border border-emerald-600 bg-emerald-950/50 hover:bg-emerald-900 text-emerald-300 font-medium transition flex items-center space-x-1.5 shadow">
@@ -1015,19 +1025,27 @@
         const chgClass = o.change_30d_pct >= 0 ? "text-emerald-400" : "text-rose-400";
         const chgSign = o.change_30d_pct >= 0 ? "+" : "";
         const actionClass = o.action === 'SELL' ? "text-rose-400 bg-rose-950/60 border border-rose-800" : "text-emerald-400 bg-emerald-950/60 border border-emerald-800";
+        const isDist = (o.distribution_policy || 'ACC').toUpperCase() === 'DIST';
+        const distBadge = isDist
+          ? `<span title="${(o.ex_dividend_advisory || 'Distributing ETF: dividends are not credited to cash in QDC (FAQ Q11).').replace(/"/g, '&quot;')}" class="ml-1.5 px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-950/80 text-amber-300 border border-amber-600/70 cursor-help">${o.ex_dividend_risk === 'HIGH_DEC_RISK' ? 'DIST · DEC EX-DIV!' : 'DIST · EX-DIV'}</span>`
+          : '';
+        const unitsDisplay = o.fractional_units ? `<div class="text-[10px] text-terminal-textMuted tnum">${Number(o.fractional_units).toFixed(4)} units</div>` : '';
 
         tr.innerHTML = `
           <td class="py-3 px-3 whitespace-nowrap">
             <span class="px-2 py-0.5 rounded text-[10px] font-bold ${actionClass}">${o.action}</span>
           </td>
-          <td class="py-3 px-3 font-mono font-medium text-white whitespace-nowrap">${o.ticker}</td>
+          <td class="py-3 px-3 font-mono font-medium text-white whitespace-nowrap">${o.ticker}${distBadge}</td>
           <td class="py-3 px-3">
             <div class="text-white font-medium">${o.full_name}</div>
-            <div class="text-[10px] text-terminal-textMuted tnum">${o.isin}</div>
+            <div class="text-[10px] text-terminal-textMuted tnum">${o.isin}${o.exchange ? ' · ' + o.exchange : ''}</div>
           </td>
           <td class="py-3 px-3 text-terminal-textMuted whitespace-nowrap">${o.theme}</td>
           <td class="py-3 px-3 tnum font-semibold text-white whitespace-nowrap">${o.target_weight_pct.toFixed(1)}%</td>
-          <td class="py-3 px-3 tnum font-medium text-white whitespace-nowrap">€${o.target_amount_eur.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}</td>
+          <td class="py-3 px-3 tnum font-medium text-white whitespace-nowrap">
+            <div>€${o.target_amount_eur.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}</div>
+            ${unitsDisplay}
+          </td>
           <td class="py-3 px-3 tnum text-terminal-textMuted whitespace-nowrap">€${o.limit_price_eur.toFixed(4)}</td>
           <td class="py-3 px-3 tnum font-semibold text-rebel-lilac whitespace-nowrap">${(o.conviction_score * 100).toFixed(1)}%</td>
           <td class="py-3 px-3 whitespace-nowrap">
@@ -1483,25 +1501,31 @@
 
       document.getElementById('kpi-var').textContent = `${re.var_95_daily_pct.toFixed(2)}%`;
 
+      const memos = re.critique_memos || [];
       if (re.passed) {
         gateElem.textContent = "PASSED";
         gateElem.className = 'text-2xl font-light text-emerald-400';
         gateIcon.className = 'w-3.5 h-3.5 text-emerald-400';
-        document.getElementById('kpi-gate-sub').textContent = "0 Breaches Detected";
-        alertContainer.classList.add('hidden');
+        document.getElementById('kpi-gate-sub').textContent = memos.length > 0
+          ? `0 Breaches · ${memos.length} Advisory Note(s)`
+          : "0 Breaches Detected";
       } else {
         gateElem.textContent = "WARNING";
         gateElem.className = 'text-2xl font-light text-amber-400';
         gateIcon.className = 'w-3.5 h-3.5 text-amber-400';
-        document.getElementById('kpi-gate-sub').textContent = `${re.critique_memos.length} Advisory Alerts`;
-        alertContainer.classList.remove('hidden');
+        document.getElementById('kpi-gate-sub').textContent = `${memos.length} Advisory Alerts`;
+      }
 
+      if (memos.length > 0) {
+        alertContainer.classList.remove('hidden');
         alertList.innerHTML = '';
-        (re.critique_memos || []).forEach(m => {
+        memos.forEach(m => {
           const li = document.createElement('li');
           li.textContent = m;
           alertList.appendChild(li);
         });
+      } else {
+        alertContainer.classList.add('hidden');
       }
     }
 
@@ -1886,6 +1910,203 @@
       await runRebalance();
       await loadUniverseStats();
     }
+
+    // =========================================================================
+    // LIVE TRADING UTILITIES: REFRESH MARKET DATA & BELFIUS ORDER TICKET EXPORT
+    // =========================================================================
+    let _lastExportedTicket = null;
+
+    async function refreshMarketData() {
+      const btn = document.getElementById('btn-refresh-data');
+      if (btn) btn.disabled = true;
+      showLoadingOverlay("Refreshing Market Prices", "Downloading latest Xetra / Brussels / Milan EUR close prices and verifying walk-forward RF model...");
+      try {
+        const res = await fetch('/api/data/refresh', { method: 'POST' });
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        const data = await res.json();
+        showToast(data.message || `Refreshed up to ${data.latest_market_date}`, 'success');
+        await fetchSimulationState();
+        await runRebalance();
+        await loadUniverseStats();
+      } catch (err) {
+        console.error(err);
+        showToast(`Price refresh failed: ${err.message}`, 'error');
+      } finally {
+        hideLoadingOverlay();
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    async function openOrderTicketModal() {
+      if (!state.orders || state.orders.length === 0) {
+        showToast("No active orders to export. Run Multi-Agent Allocation first.", "info");
+        return;
+      }
+      try {
+        const res = await fetch('/api/export/order-ticket', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            trading_date: state.currentTradingDate,
+            orders: state.orders,
+            risk_profile: state.riskProfile
+          })
+        });
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        const data = await res.json();
+        _lastExportedTicket = data;
+
+        const c = data.checklist;
+        document.getElementById('ticket-subtitle').textContent =
+          `Session ${data.trading_date} · Execution anchored to ${data.as_of_date} Close (EUR) · Saved: ${data.saved_markdown_path}`;
+
+        const badge = document.getElementById('ticket-ready-badge');
+        if (c.ready_for_belfius_form) {
+          badge.className = "px-2.5 py-1 rounded text-[11px] font-bold bg-emerald-950 text-emerald-300 border border-emerald-600";
+          badge.textContent = "READY FOR BELFIUS FORM";
+        } else {
+          badge.className = "px-2.5 py-1 rounded text-[11px] font-bold bg-rose-950 text-rose-300 border border-rose-600";
+          badge.textContent = "CHECK VIOLATIONS";
+        }
+
+        document.getElementById('ticket-kpis').innerHTML = `
+          <div class="p-2.5 rounded bg-terminal-bg border border-terminal-border">
+            <div class="text-[10px] text-terminal-textMuted uppercase">Orders (Cap 5)</div>
+            <div class="text-sm font-bold tnum ${c.order_count_valid ? 'text-emerald-400' : 'text-rose-400'}">${c.total_orders}/5 (${c.sell_orders_count} SELL · ${c.buy_orders_count} BUY)</div>
+          </div>
+          <div class="p-2.5 rounded bg-terminal-bg border border-terminal-border">
+            <div class="text-[10px] text-terminal-textMuted uppercase">Pre-Trade Cash</div>
+            <div class="text-sm font-bold tnum text-white">€${c.pre_trade_cash_eur.toLocaleString(undefined, {minimumFractionDigits: 2})}</div>
+          </div>
+          <div class="p-2.5 rounded bg-terminal-bg border border-terminal-border">
+            <div class="text-[10px] text-terminal-textMuted uppercase">SELL Proceeds / BUY Cost</div>
+            <div class="text-sm font-bold tnum text-white">+€${c.total_sell_proceeds_eur.toLocaleString(undefined, {minimumFractionDigits: 2})} / -€${c.total_buy_cost_eur.toLocaleString(undefined, {minimumFractionDigits: 2})}</div>
+          </div>
+          <div class="p-2.5 rounded bg-terminal-bg border border-terminal-border">
+            <div class="text-[10px] text-terminal-textMuted uppercase">Post-Trade Cash (>= €0)</div>
+            <div class="text-sm font-bold tnum ${c.cash_sufficient ? 'text-emerald-400' : 'text-rose-400'}">€${c.post_trade_cash_eur.toLocaleString(undefined, {minimumFractionDigits: 2})}</div>
+          </div>
+        `;
+
+        const tbody = document.getElementById('ticket-table-body');
+        tbody.innerHTML = data.rows.map(r => {
+          const actCls = r.action === 'SELL' ? 'bg-rose-950 text-rose-300 border-rose-700' : 'bg-emerald-950 text-emerald-300 border-emerald-700';
+          const distCls = r.distribution_policy === 'DIST' ? 'bg-amber-950 text-amber-300 border-amber-600' : 'bg-slate-800 text-slate-300 border-slate-700';
+          return `
+            <tr class="border-b border-terminal-border/60 hover:bg-terminal-bg/60">
+              <td class="py-2 px-2.5 tnum text-terminal-textMuted">${r.order_no}</td>
+              <td class="py-2 px-2.5"><span class="px-2 py-0.5 rounded text-[10px] font-bold border ${actCls}">${r.action}</span></td>
+              <td class="py-2 px-2.5 font-mono font-semibold text-white">${r.ticker}</td>
+              <td class="py-2 px-2.5 font-mono text-[11px] text-terminal-textMuted">${r.isin}</td>
+              <td class="py-2 px-2.5 text-[11px] text-terminal-textMuted">${r.official_exchange}</td>
+              <td class="py-2 px-2.5 tnum text-right text-white">€${r.t_minus_1_close_eur.toFixed(4)}</td>
+              <td class="py-2 px-2.5 tnum text-right font-semibold text-white">€${r.order_amount_eur.toLocaleString(undefined, {minimumFractionDigits: 2})}</td>
+              <td class="py-2 px-2.5 tnum text-right font-mono text-rebel-lilac font-semibold">${r.fractional_units.toFixed(6)}</td>
+              <td class="py-2 px-2.5 text-center"><span class="px-1.5 py-0.5 rounded text-[9px] font-bold border ${distCls}">${r.distribution_policy}</span></td>
+            </tr>`;
+        }).join('');
+
+        const alertsBox = document.getElementById('ticket-warnings-box');
+        const allAlerts = [...(c.ex_dividend_warnings || []), ...(c.special_notes || [])];
+        if (allAlerts.length > 0) {
+          alertsBox.classList.remove('hidden');
+          alertsBox.innerHTML = `<div class="text-[11px] font-semibold text-amber-300 mb-1">Pre-Submission Advisories (Ex-Dividend & Execution Checks)</div>` +
+            allAlerts.map(a => `<div class="text-[11px] text-amber-200/90">• ${a}</div>`).join('');
+        } else {
+          alertsBox.classList.add('hidden');
+        }
+
+        document.getElementById('order-ticket-modal').classList.remove('hidden');
+        lucide.createIcons();
+      } catch (err) {
+        console.error(err);
+        showToast(`Failed to generate Belfius ticket: ${err.message}`, 'error');
+      }
+    }
+
+    function closeOrderTicketModal() {
+      document.getElementById('order-ticket-modal').classList.add('hidden');
+    }
+
+    function copyTicketCsv() {
+      if (!_lastExportedTicket) return;
+      navigator.clipboard.writeText(_lastExportedTicket.csv_content);
+      showToast("Copied Belfius Order Ticket CSV to clipboard!", "success");
+    }
+
+    function downloadTicketFile(ext) {
+      if (!_lastExportedTicket) return;
+      const content = ext === 'csv' ? _lastExportedTicket.csv_content : _lastExportedTicket.markdown_content;
+      const mime = ext === 'csv' ? 'text/csv;charset=utf-8;' : 'text/markdown;charset=utf-8;';
+      const blob = new Blob([content], { type: mime });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `belfius_qdc_ticket_${_lastExportedTicket.trading_date}.${ext}`;
+      a.click();
+      URL.revokeObjectURL(url);
+    }
   </script>
+
+  <!-- BELFIUS ORDER TICKET EXPORT MODAL -->
+  <div id="order-ticket-modal" class="hidden fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-terminal-panel border border-terminal-border rounded-xl shadow-2xl w-full max-w-5xl max-h-[90vh] overflow-y-auto p-6 space-y-4">
+      <div class="flex items-start justify-between border-b border-terminal-border pb-3">
+        <div>
+          <h3 class="text-base font-bold text-white flex items-center space-x-2">
+            <i data-lucide="file-spreadsheet" class="w-4 h-4 text-amber-400"></i>
+            <span>Belfius QDC Official Order Submission Ticket</span>
+          </h3>
+          <p id="ticket-subtitle" class="text-[11px] text-terminal-textMuted mt-0.5"></p>
+        </div>
+        <div class="flex items-center space-x-3">
+          <span id="ticket-ready-badge"></span>
+          <button onclick="closeOrderTicketModal()" class="text-terminal-textMuted hover:text-white p-1">
+            <i data-lucide="x" class="w-5 h-5"></i>
+          </button>
+        </div>
+      </div>
+
+      <div id="ticket-kpis" class="grid grid-cols-2 md:grid-cols-4 gap-3"></div>
+
+      <div id="ticket-warnings-box" class="hidden p-3 rounded-lg bg-amber-950/40 border border-amber-700/70 space-y-1"></div>
+
+      <div class="overflow-x-auto border border-terminal-border rounded-lg">
+        <table class="w-full text-xs text-left">
+          <thead class="bg-terminal-bg text-terminal-textMuted uppercase text-[10px]">
+            <tr>
+              <th class="py-2 px-2.5">#</th>
+              <th class="py-2 px-2.5">Action</th>
+              <th class="py-2 px-2.5">Ticker</th>
+              <th class="py-2 px-2.5">ISIN</th>
+              <th class="py-2 px-2.5">Official Exchange</th>
+              <th class="py-2 px-2.5 text-right">T-1 Close (EUR)</th>
+              <th class="py-2 px-2.5 text-right">Amount (EUR)</th>
+              <th class="py-2 px-2.5 text-right">Fractional Units</th>
+              <th class="py-2 px-2.5 text-center">Dist</th>
+            </tr>
+          </thead>
+          <tbody id="ticket-table-body"></tbody>
+        </table>
+      </div>
+
+      <div class="flex flex-wrap items-center justify-between pt-2 border-t border-terminal-border gap-2">
+        <div class="text-[11px] text-terminal-textMuted">
+          Orders are sequenced strictly <strong>SELL first, then BUY</strong> (QDC FAQ Q5, Q7, Q9). A permanent audit copy is saved in <code>logs/order_tickets/</code>.
+        </div>
+        <div class="flex items-center space-x-2">
+          <button onclick="copyTicketCsv()" class="px-3 py-1.5 rounded border border-terminal-border bg-terminal-bg hover:bg-slate-800 text-white text-xs font-medium transition">
+            Copy CSV
+          </button>
+          <button onclick="downloadTicketFile('csv')" class="px-3 py-1.5 rounded border border-sky-600 bg-sky-950/50 hover:bg-sky-900 text-sky-300 text-xs font-medium transition">
+            Download .CSV
+          </button>
+          <button onclick="downloadTicketFile('md')" class="px-3 py-1.5 rounded bg-belfius hover:bg-belfius-hover text-white text-xs font-medium transition">
+            Download .MD Ticket
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
 </body>
 </html>

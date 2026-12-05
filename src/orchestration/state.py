@@ -20,20 +20,25 @@ class PortfolioProposal(BaseModel):
         description="Top runner-up alternative recommendations (ranks 6-10) with quantitative evidence for Challenge [C] and Modify [M] modes"
     )
 
-class AgentState(TypedDict):
+class AgentState(TypedDict, total=False):
     """The central state dictionary passed across all LangGraph nodes."""
     trading_date: str
     reference_date: Optional[str]  # Custom lookback date for macro headlines & news stream
+    as_of_date: Optional[str]  # Strict Day T-1 Close anchor date (anti-lookahead)
     starting_capital_eur: float
     risk_profile: str  # CONSERVATIVE, MODERATE (default), AGGRESSIVE
     service_model: str  # ADVISE (client decides, can argue) vs MANDATE (Belfius manages autonomously)
     user_arguments: Optional[str]  # Client feedback, arguments, or custom constraints
+    current_holdings: Optional[Dict[str, Any]]  # Live holdings passed from active ledger
+    skip_retrain: Optional[bool]  # Skip auto-retrain check inside fast web rebalance calls
     prices: Dict[str, float]
     tech_signals: Dict[str, dict]
     macro_briefing: str
+    macro_briefing_obj: Optional[Dict[str, Any]]  # Full serialized MacroBriefing (avoids duplicate macro calls)
     agent_limit_notification: Optional[str]  # Prominent notice for Human-in-the-Loop on timeframe limit
     risk_constraints: Dict[str, Any]
     proposed_orders: List[dict]
+    proposal_obj: Optional[Dict[str, Any]]  # Full serialized PortfolioProposal for API/UI consumers
     portfolio_memo: str
     risk_evaluation: Dict[str, Any]
     human_approved: bool

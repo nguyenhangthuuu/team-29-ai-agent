@@ -1,0 +1,290 @@
+[
+  {
+    "vintage_date": "2024-06-14",
+    "series": "DFF",
+    "max_obs_date": "2024-06-13",
+    "pub_lag_bd": 1,
+    "alfred_val": 5.33,
+    "revision_diff": 0.0
+  },
+  {
+    "vintage_date": "2024-06-14",
+    "series": "DGS2",
+    "max_obs_date": "2024-06-13",
+    "pub_lag_bd": 1,
+    "alfred_val": 4.68,
+    "revision_diff": 0.0
+  },
+  {
+    "vintage_date": "2024-06-14",
+    "series": "DGS10",
+    "max_obs_date": "2024-06-13",
+    "pub_lag_bd": 1,
+    "alfred_val": 4.24,
+    "revision_diff": 0.0
+  },
+  {
+    "vintage_date": "2024-06-14",
+    "series": "T10YIE",
+    "max_obs_date": "2024-06-14",
+    "pub_lag_bd": 0,
+    "alfred_val": 2.17,
+    "revision_diff": 0.0
+  },
+  {
+    "vintage_date": "2024-06-14",
+    "series": "DFII10",
+    "max_obs_date": "2024-06-13",
+    "pub_lag_bd": 1,
+    "alfred_val": 2.03,
+    "revision_diff": 0.0
+  },
+  {
+    "vintage_date": "2024-06-14",
+    "series": "BAMLH0A0HYM2",
+    "max_obs_date": "2024-06-14",
+    "pub_lag_bd": 0,
+    "alfred_val": 3.29,
+    "revision_diff": 0.0
+  },
+  {
+    "vintage_date": "2024-12-06",
+    "series": "DFF",
+    "max_obs_date": "2024-12-05",
+    "pub_lag_bd": 1,
+    "alfred_val": 4.58,
+    "revision_diff": 0.0
+  },
+  {
+    "vintage_date": "2024-12-06",
+    "series": "DGS2",
+    "max_obs_date": "2024-12-05",
+    "pub_lag_bd": 1,
+    "alfred_val": 4.15,
+    "revision_diff": 0.0
+  },
+  {
+    "vintage_date": "2024-12-06",
+    "series": "DGS10",
+    "max_obs_date": "2024-12-05",
+    "pub_lag_bd": 1,
+    "alfred_val": 4.17,
+    "revision_diff": 0.0
+  },
+  {
+    "vintage_date": "2024-12-06",
+    "series": "T10YIE",
+    "max_obs_date": "2024-12-06",
+    "pub_lag_bd": 0,
+    "alfred_val": 2.24,
+    "revision_diff": 0.0
+  },
+  {
+    "vintage_date": "2024-12-06",
+    "series": "DFII10",
+    "max_obs_date": "2024-12-05",
+    "pub_lag_bd": 1,
+    "alfred_val": 1.92,
+    "revision_diff": 0.0
+  },
+  {
+    "vintage_date": "2024-12-06",
+    "series": "BAMLH0A0HYM2",
+    "max_obs_date": "2024-12-06",
+    "pub_lag_bd": 0,
+    "alfred_val": 2.67,
+    "revision_diff": 0.0
+  },
+  {
+    "vintage_date": "2025-06-13",
+    "series": "DFF",
+    "max_obs_date": "2025-06-12",
+    "pub_lag_bd": 1,
+    "alfred_val": 4.33,
+    "revision_diff": 0.0
+  },
+  {
+    "vintage_date": "2025-06-13",
+    "series": "DGS2",
+    "max_obs_date": "2025-06-12",
+    "pub_lag_bd": 1,
+    "alfred_val": 3.9,
+    "revision_diff": 0.0
+  },
+  {
+    "vintage_date": "2025-06-13",
+    "series": "DGS10",
+    "max_obs_date": "2025-06-12",
+    "pub_lag_bd": 1,
+    "alfred_val": 4.36,
+    "revision_diff": 0.0
+  },
+  {
+    "vintage_date": "2025-06-13",
+    "series": "T10YIE",
+    "max_obs_date": "2025-06-13",
+    "pub_lag_bd": 0,
+    "alfred_val": 2.28,
+    "revision_diff": 0.0
+  },
+  {
+    "vintage_date": "2025-06-13",
+    "series": "DFII10",
+    "max_obs_date": "2025-06-12",
+    "pub_lag_bd": 1,
+    "alfred_val": 2.11,
+    "revision_diff": 0.0
+  },
+  {
+    "vintage_date": "2025-06-13",
+    "series": "BAMLH0A0HYM2",
+    "max_obs_date": "2025-06-13",
+    "pub_lag_bd": 0,
+    "alfred_val": 3.18,
+    "revision_diff": 0.0
+  },
+  {
+    "vintage_date": "2025-12-05",
+    "series": "DFF",
+    "max_obs_date": "2025-12-04",
+    "pub_lag_bd": 1,
+    "alfred_val": 3.89,
+    "revision_diff": 0.0
+  },
+  {
+    "vintage_date": "2025-12-05",
+    "series": "DGS2",
+    "max_obs_date": "2025-12-04",
+    "pub_lag_bd": 1,
+    "alfred_val": 3.52,
+    "revision_diff": 0.0
+  },
+  {
+    "vintage_date": "2025-12-05",
+    "series": "DGS10",
+    "max_obs_date": "2025-12-04",
+    "pub_lag_bd": 1,
+    "alfred_val": 4.11,
+    "revision_diff": 0.0
+  },
+  {
+    "vintage_date": "2025-12-05",
+    "series": "T10YIE",
+    "max_obs_date": "2025-12-05",
+    "pub_lag_bd": 0,
+    "alfred_val": 2.26,
+    "revision_diff": 0.0
+  },
+  {
+    "vintage_date": "2025-12-05",
+    "series": "DFII10",
+    "max_obs_date": "2025-12-04",
+    "pub_lag_bd": 1,
+    "alfred_val": 1.85,
+    "revision_diff": 0.0
+  },
+  {
+    "vintage_date": "2025-12-05",
+    "series": "BAMLH0A0HYM2",
+    "max_obs_date": "2025-12-05",
+    "pub_lag_bd": 0,
+    "alfred_val": 2.85,
+    "revision_diff": 0.0
+  },
+  {
+    "vintage_date": "2026-06-12",
+    "series": "DFF",
+    "max_obs_date": "2026-06-11",
+    "pub_lag_bd": 1,
+    "alfred_val": 3.62,
+    "revision_diff": 0.0
+  },
+  {
+    "vintage_date": "2026-06-12",
+    "series": "DGS2",
+    "max_obs_date": "2026-06-11",
+    "pub_lag_bd": 1,
+    "alfred_val": 4.05,
+    "revision_diff": 0.0
+  },
+  {
+    "vintage_date": "2026-06-12",
+    "series": "DGS10",
+    "max_obs_date": "2026-06-11",
+    "pub_lag_bd": 1,
+    "alfred_val": 4.45,
+    "revision_diff": 0.0
+  },
+  {
+    "vintage_date": "2026-06-12",
+    "series": "T10YIE",
+    "max_obs_date": "2026-06-12",
+    "pub_lag_bd": 0,
+    "alfred_val": 2.31,
+    "revision_diff": 0.0
+  },
+  {
+    "vintage_date": "2026-06-12",
+    "series": "DFII10",
+    "max_obs_date": "2026-06-11",
+    "pub_lag_bd": 1,
+    "alfred_val": 2.16,
+    "revision_diff": 0.0
+  },
+  {
+    "vintage_date": "2026-06-12",
+    "series": "BAMLH0A0HYM2",
+    "max_obs_date": "2026-06-12",
+    "pub_lag_bd": 0,
+    "alfred_val": 2.71,
+    "revision_diff": 0.0
+  },
+  {
+    "vintage_date": "2026-11-20",
+    "series": "DFF",
+    "max_obs_date": "2026-11-19",
+    "pub_lag_bd": 1,
+    "alfred_val": 3.88,
+    "revision_diff": 0.0
+  },
+  {
+    "vintage_date": "2026-11-20",
+    "series": "DGS2",
+    "max_obs_date": "2026-11-19",
+    "pub_lag_bd": 1,
+    "alfred_val": 4.76,
+    "revision_diff": 0.0
+  },
+  {
+    "vintage_date": "2026-11-20",
+    "series": "DGS10",
+    "max_obs_date": "2026-11-19",
+    "pub_lag_bd": 1,
+    "alfred_val": 5.04,
+    "revision_diff": 0.0
+  },
+  {
+    "vintage_date": "2026-11-20",
+    "series": "T10YIE",
+    "max_obs_date": "2026-11-20",
+    "pub_lag_bd": 0,
+    "alfred_val": 2.15,
+    "revision_diff": 0.0
+  },
+  {
+    "vintage_date": "2026-11-20",
+    "series": "DFII10",
+    "max_obs_date": "2026-11-19",
+    "pub_lag_bd": 1,
+    "alfred_val": 2.88,
+    "revision_diff": 0.0
+  },
+  {
+    "vintage_date": "2026-11-20",
+    "series": "BAMLH0A0HYM2",
+    "max_obs_date": "2026-11-20",
+    "pub_lag_bd": 0,
+    "alfred_val": 3.76,
+    "revision_diff": 0.0
+  }
+]

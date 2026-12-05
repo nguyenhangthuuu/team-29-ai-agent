@@ -16,11 +16,19 @@ MODEL_CACHE_PATH = os.path.join(
     "rf_technical_model.joblib"
 )
 
+MODELS_DIR = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+    "data",
+    "models"
+)
+
 PRICES_FILE_PATH = os.path.join(
     os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
     "data",
     "etf_prices_eur.parquet"
 )
+
+_MODEL_BUNDLE_CACHE: Dict[str, dict] = {}
 
 FEATURE_COLS = [
     "dist_sma20", "dist_sma50", "ema20_sma50_ratio",
@@ -156,15 +164,32 @@ def extract_features_single_series(
 
 def train_rf_model(
     prices_path: str = PRICES_FILE_PATH,
-    save_path: str = MODEL_CACHE_PATH
+    save_path: str = MODEL_CACHE_PATH,
+    prices_df: Optional[pd.DataFrame] = None,
+    as_of_date: Optional[str] = None
 ) -> dict:
-    """Trains Random Forest Classifier across cross-sectional ETF panel and caches model bundle."""
-    if not os.path.exists(prices_path):
-        raise FileNotFoundError(f"Historical ETF price dataset not found at {prices_path}")
+    """
+    Trains Random Forest Classifier across cross-sectional ETF panel with STRICT ZERO-LOOKAHEAD:
+      - Slices all price history strictly to `<= as_of_date` BEFORE computing 5-day forward labels.
+      - Because labels require t+5 prices, the final 5 sessions [T-5..T-1] have NaN targets and are
+        dropped from training (final labeled training observation is strictly <= T-6).
+    """
+    if prices_df is None:
+        if not os.path.exists(prices_path):
+            raise FileNotFoundError(f"Historical ETF price dataset not found at {prices_path}")
+        prices_df = pd.read_parquet(prices_path)
+    else:
+        prices_df = prices_df.copy()
 
-    prices_df = pd.read_parquet(prices_path)
     if not isinstance(prices_df.index, pd.DatetimeIndex):
         prices_df.index = pd.to_datetime(prices_df.index)
+    prices_df = prices_df.sort_index()
+
+    # Strict anti-lookahead filtration boundary F_{as_of_date}
+    if as_of_date is not None:
+        prices_df = prices_df.loc[:as_of_date].copy()
+        if len(prices_df) < 75:
+            raise ValueError(f"Insufficient historical sessions ({len(prices_df)}) as of {as_of_date} to train RF model.")
 
     bmk_series = prices_df["WORLD"] if "WORLD" in prices_df.columns else prices_df.iloc[:, 0]
 
@@ -173,7 +198,7 @@ def train_rf_model(
         meta = ETF_META_LOOKUP.get(col, {})
         idf = extract_features_single_series(prices_df[col], col, bmk_series, meta)
         if not idf.empty:
-            # 5-day forward return target
+            # 5-day forward return target computed STRICTLY inside prices_df (<= as_of_date)
             clean_p = prices_df[col].dropna()
             fwd_ret_asset = (clean_p.shift(-5) / clean_p) - 1.0
             fwd_ret_bmk = (bmk_series.reindex(clean_p.index).ffill().shift(-5) / bmk_series.reindex(clean_p.index).ffill()) - 1.0
@@ -200,17 +225,22 @@ def train_rf_model(
     rf.fit(X, y)
 
     last_date_str = str(prices_df.index.max().date())
+    max_label_date = str(clean_panel.index.max().date())
     bundle = {
         "model": rf,
         "feature_cols": FEATURE_COLS,
         "theme_to_code": theme_to_code,
         "last_trained_date": last_date_str,
+        "max_label_date": max_label_date,
+        "zero_lookahead_verified": max_label_date < last_date_str,
         "num_samples": len(X),
         "num_features": len(FEATURE_COLS),
         "trained_at_iso": datetime.now(timezone.utc).isoformat()
     }
-    os.makedirs(os.path.dirname(save_path), exist_ok=True)
-    joblib.dump(bundle, save_path)
+    if save_path:
+        os.makedirs(os.path.dirname(save_path), exist_ok=True)
+        joblib.dump(bundle, save_path)
+    _MODEL_BUNDLE_CACHE[last_date_str] = bundle
     return bundle
 
 
@@ -223,45 +253,87 @@ def retrain_if_new_data(
     Self-Updating ML Engine for QDC trading windows.
     Automatically checks if fresh market data is present in prices_df compared to
     the model's last training checkpoint. If fresh data is detected (or force=True),
-    re-trains the Random Forest model and updates the cached bundle.
-    
-    Returns:
-        (retrained: bool, status_message: str, model_bundle: dict)
+    re-trains the Random Forest model strictly on prices_df and invalidates stale signal caches.
     """
     if not isinstance(prices_df.index, pd.DatetimeIndex):
         prices_df.index = pd.to_datetime(prices_df.index)
 
     current_latest_date = prices_df.index.max().date()
+    as_of_str = str(current_latest_date)
 
     if not force and os.path.exists(save_path):
         try:
             bundle = joblib.load(save_path)
             last_date_str = bundle.get("last_trained_date")
-            if last_date_str:
+            if last_date_str and bundle.get("feature_cols") == FEATURE_COLS:
                 last_trained_date = pd.to_datetime(last_date_str).date()
                 if current_latest_date <= last_trained_date:
                     msg = (
                         f"Random Forest model is up to date (last trained on {last_date_str}, "
-                        f"{bundle.get('num_samples', 0)} samples). No retraining needed."
+                        f"max label {bundle.get('max_label_date', 'N/A')}, {bundle.get('num_samples', 0)} samples). No retraining needed."
                     )
                     return False, msg, bundle
         except Exception:
-            pass  # Corrupted or outdated bundle -> proceed to retrain
+            pass
 
-    # New trading data detected or forced -> execute retraining
-    print(f"🔄 [ML Self-Update] Fresh trading data detected up to {current_latest_date}. Retraining Random Forest...")
-    # Temporarily save prices_df if needed or train directly
-    bundle = train_rf_model(save_path=save_path)
+    print(f"[ML Self-Update] Fresh trading data detected up to {as_of_str}. Retraining walk-forward Random Forest...")
+    bundle = train_rf_model(prices_df=prices_df, save_path=save_path, as_of_date=as_of_str)
+    # Invalidate in-memory signal cache so fresh predictions use the newly trained model
+    _TECH_SIGNALS_CACHE.clear()
+    _MODEL_BUNDLE_CACHE[as_of_str] = bundle
     msg = (
-        f"Random Forest model successfully re-trained with fresh market data up to {current_latest_date} "
-        f"({bundle.get('num_samples', 0)} samples across 50 ETFs)."
+        f"Random Forest model successfully re-trained with fresh market data up to {as_of_str} "
+        f"(max label date: {bundle.get('max_label_date')}, {bundle.get('num_samples', 0)} samples across 50 ETFs)."
     )
-    print(f"✅ [ML Self-Update] {msg}")
+    print(f"[ML Self-Update] {msg}")
     return True, msg, bundle
 
 
-def get_rf_model_bundle() -> dict:
-    """Loads cached Random Forest model bundle, or retrains if not present or feature schema mismatched."""
+def get_rf_model_bundle(
+    as_of_date: Optional[str] = None,
+    prices_df: Optional[pd.DataFrame] = None
+) -> dict:
+    """
+    Loads or trains a STRICTLY ZERO-LOOKAHEAD Random Forest model bundle for `as_of_date`.
+    - Prevents historical backtesting from ever loading a model trained on future prices.
+    - Caches walk-forward bundles in memory and under `data/models/rf_model_{as_of_date}.joblib`.
+    """
+    if as_of_date:
+        clean_date = str(as_of_date)[:10]
+        if clean_date in _MODEL_BUNDLE_CACHE:
+            return _MODEL_BUNDLE_CACHE[clean_date]
+
+        # Reuse primary model cache if its exact cutoff matches clean_date AND has zero-lookahead metadata
+        if os.path.exists(MODEL_CACHE_PATH):
+            try:
+                main_bundle = joblib.load(MODEL_CACHE_PATH)
+                if (
+                    main_bundle.get("feature_cols") == FEATURE_COLS
+                    and main_bundle.get("last_trained_date") == clean_date
+                    and main_bundle.get("zero_lookahead_verified") is True
+                ):
+                    _MODEL_BUNDLE_CACHE[clean_date] = main_bundle
+                    return main_bundle
+            except Exception:
+                pass
+
+        # Check date-specific walk-forward checkpoint on disk
+        wf_path = os.path.join(MODELS_DIR, f"rf_model_{clean_date}.joblib")
+        if os.path.exists(wf_path):
+            try:
+                wf_bundle = joblib.load(wf_path)
+                if wf_bundle.get("feature_cols") == FEATURE_COLS and wf_bundle.get("last_trained_date", "") <= clean_date:
+                    _MODEL_BUNDLE_CACHE[clean_date] = wf_bundle
+                    return wf_bundle
+            except Exception:
+                pass
+
+        # Train point-in-time walk-forward model strictly up to clean_date (zero lookahead)
+        bundle = train_rf_model(prices_df=prices_df, save_path=wf_path, as_of_date=clean_date)
+        _MODEL_BUNDLE_CACHE[clean_date] = bundle
+        return bundle
+
+    # Fallback when no as_of_date is supplied: use latest primary model bundle
     if os.path.exists(MODEL_CACHE_PATH):
         try:
             bundle = joblib.load(MODEL_CACHE_PATH)
@@ -275,10 +347,11 @@ def get_rf_model_bundle() -> dict:
 def evaluate_etf_technical(
     prices: pd.Series,
     ticker: str,
-    benchmark_prices: Optional[pd.Series] = None
+    benchmark_prices: Optional[pd.Series] = None,
+    bundle: Optional[dict] = None
 ) -> TechnicalSignal:
     """
-    Evaluates ETF forward 5-day alpha potential using pure Random Forest binary classification.
+    Evaluates ETF forward 5-day alpha potential using walk-forward zero-lookahead Random Forest.
     Returns structured TechnicalSignal with composite_score mapped from RF probability.
     """
     clean_series = prices.dropna()
@@ -317,7 +390,9 @@ def evaluate_etf_technical(
             summary_reason="Neutral due to extraction failure."
         )
 
-    bundle = get_rf_model_bundle()
+    if bundle is None:
+        series_as_of = str(pd.to_datetime(clean_series.index[-1]).date())
+        bundle = get_rf_model_bundle(as_of_date=series_as_of)
     rf_model: RandomForestClassifier = bundle["model"]
     theme_to_code: dict = bundle["theme_to_code"]
 
@@ -429,17 +504,26 @@ def evaluate_etf_technical(
 _TECH_SIGNALS_CACHE: Dict[str, Dict[str, TechnicalSignal]] = {}
 
 def evaluate_all_etfs(prices_df: pd.DataFrame, benchmark_ticker: str = "WORLD") -> Dict[str, TechnicalSignal]:
-    """Evaluates all ETFs in the price dataframe using Random Forest binary classification with in-memory caching."""
+    """
+    Evaluates all ETFs in the price dataframe using point-in-time zero-lookahead Random Forest.
+    Loads/trains the walk-forward bundle ONCE for the dataframe's latest date and caches signals.
+    """
     if prices_df.empty:
         return {}
-    cache_key = f"{str(prices_df.index[-1])}_{len(prices_df)}_{benchmark_ticker}"
+    as_of_str = str(pd.to_datetime(prices_df.index[-1]).date())
+    cache_key = f"{as_of_str}_{len(prices_df)}_{benchmark_ticker}"
     if cache_key in _TECH_SIGNALS_CACHE:
         return _TECH_SIGNALS_CACHE[cache_key]
+
+    # Point-in-time model bundle strictly trained <= as_of_str (max label <= T-6)
+    bundle = get_rf_model_bundle(as_of_date=as_of_str, prices_df=prices_df)
 
     benchmark = prices_df[benchmark_ticker] if benchmark_ticker in prices_df.columns else None
     results = {}
     for col in prices_df.columns:
-        results[col] = evaluate_etf_technical(prices_df[col], ticker=col, benchmark_prices=benchmark)
-    
+        results[col] = evaluate_etf_technical(
+            prices_df[col], ticker=col, benchmark_prices=benchmark, bundle=bundle
+        )
+
     _TECH_SIGNALS_CACHE[cache_key] = results
     return results

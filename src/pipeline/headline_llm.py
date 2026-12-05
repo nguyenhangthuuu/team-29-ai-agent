@@ -60,23 +60,18 @@ class BatchHeadlineEvaluation(BaseModel):
     )
     top_negative_catalysts: List[str] = Field(default_factory=list)
     top_positive_catalysts: List[str] = Field(default_factory=list)
-    theme_tactical_tilts: Dict[str, float] = Field(
-        default_factory=dict,
-        description="Tactical delta adjustments (-0.30 to +0.30) for each of the 7 thematic clusters"
-    )
     analyzed_headlines: List[AnalyzedHeadline] = Field(default_factory=list)
 
 
 def get_configured_llm():
-    """Initializes LLM client (Gemini Flash or OpenAI) if API keys are present."""
-    gemini_key = os.getenv("GEMINI_API_KEY")
-    openai_key = os.getenv("OPENAI_API_KEY")
+    """Initializes LangChain LLM client (Gemini 3.5 Flash or OpenAI) if API keys are present."""
+    gemini_key = os.getenv("GEMINI_API_KEY", "").strip().strip('"').strip("'")
+    openai_key = os.getenv("OPENAI_API_KEY", "").strip().strip('"').strip("'")
 
     if gemini_key and not gemini_key.startswith("your_"):
         try:
             from langchain_google_genai import ChatGoogleGenerativeAI
-            # Try gemini-1.5-flash or gemini-2.5-flash
-            model_name = os.getenv("GEMINI_MODEL", "gemini-1.5-flash")
+            model_name = os.getenv("GEMINI_MODEL", "gemini-3.5-flash")
             return ChatGoogleGenerativeAI(
                 model=model_name,
                 temperature=0.1,
@@ -181,28 +176,22 @@ def fallback_contextual_analyzer(headline: Dict[str, Any]) -> AnalyzedHeadline:
 
 def evaluate_headlines_with_llm(
     headlines: List[Dict[str, Any]],
-    batch_size: int = 35
+    batch_size: int = 25,
+    max_llm_headlines: int = 25,
 ) -> Dict[str, AnalyzedHeadline]:
     """
-    Batched execution of LLM headline intelligence.
+    Batched execution of LLM headline intelligence via centralized `llm_router`
+    (Gemini 3.5 Flash primary + multi-model failover + automatic audit logging).
+    Cost & latency optimization: routes the top `max_llm_headlines` most recent headlines
+    through Gemini structured extraction in a single fast batch, and scores older tail
+    headlines deterministically.
     Returns mapping: headline_id -> AnalyzedHeadline.
     """
     results: Dict[str, AnalyzedHeadline] = {}
     if not headlines:
         return results
 
-    llm = get_configured_llm()
-
-    # If no LLM available, use contextual fallback
-    if llm is None:
-        for h in headlines:
-            analyzed = fallback_contextual_analyzer(h)
-            results[analyzed.headline_id] = analyzed
-        return results
-
-    # Chunk into batches of up to batch_size
-    from langchain_core.messages import SystemMessage, HumanMessage
-    structured_llm = llm.with_structured_output(BatchHeadlineEvaluation)
+    from src.pipeline.llm_router import invoke_structured
 
     system_prompt = (
         "You are the Senior Macro Quantitative Strategist for Belfius Bank. "
@@ -212,11 +201,13 @@ def evaluate_headlines_with_llm(
         "2. Identify the economic driver (e.g. MONETARY_POLICY, INFLATION, EARNINGS, GEOPOLITICS).\n"
         "3. Map each headline to affected themes among: Technology, European Equities, Emerging Markets, "
         "Energy & Commodities, Precious Metals, Defensive Sectors, Digital Assets.\n"
-        "4. Provide a crisp one-sentence economic rationale explaining how this affects investor risk appetite."
+        "4. Provide a crisp one-sentence economic rationale explaining how this affects investor risk appetite.\n"
+        "5. Preserve each headline's exact `id` as `headline_id`."
     )
 
-    for i in range(0, len(headlines), batch_size):
-        batch = headlines[i:i + batch_size]
+    llm_subset = headlines[:max_llm_headlines]
+    for i in range(0, len(llm_subset), batch_size):
+        batch = llm_subset[i:i + batch_size]
         payload = [
             {
                 "id": h.get("headline_id", f"h_{idx}"),
@@ -227,15 +218,20 @@ def evaluate_headlines_with_llm(
             for idx, h in enumerate(batch)
         ]
 
-        try:
-            response: BatchHeadlineEvaluation = structured_llm.invoke([
-                SystemMessage(content=system_prompt),
-                HumanMessage(content=f"HEADLINES BATCH (Count: {len(payload)}):\n{json.dumps(payload, indent=2)}")
-            ])
+        batch_sig = "_".join(p["id"] for p in payload[:5]) + f"_{len(payload)}"
+        response, _meta = invoke_structured(
+            schema=BatchHeadlineEvaluation,
+            system_prompt=system_prompt,
+            user_prompt=f"HEADLINES BATCH (Count: {len(payload)}):\n{json.dumps(payload, indent=2)}",
+            agent_name="headline_audit_llm",
+            cache_key=f"hl_batch_{batch_sig}",
+            ttl_seconds=1800,
+            temperature=0.1,
+        )
+        if response is not None:
             for item in response.analyzed_headlines:
                 results[item.headline_id] = item
-        except Exception as e:
-            print(f"Notice: LLM batch evaluation error ({e}). Running contextual fallback for batch.")
+        else:
             for h in batch:
                 analyzed = fallback_contextual_analyzer(h)
                 results[analyzed.headline_id] = analyzed

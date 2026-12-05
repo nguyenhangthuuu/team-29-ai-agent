@@ -89,7 +89,10 @@ class RiskManager:
         self.returns_df: Optional[pd.DataFrame] = None
         if os.path.exists(returns_parquet_path):
             try:
-                self.returns_df = pd.read_parquet(returns_parquet_path)
+                rdf = pd.read_parquet(returns_parquet_path)
+                if not isinstance(rdf.index, pd.DatetimeIndex):
+                    rdf.index = pd.to_datetime(rdf.index)
+                self.returns_df = rdf.sort_index()
             except Exception:
                 self.returns_df = None
 
@@ -109,25 +112,30 @@ class RiskManager:
         self.risk_profile = clean_p
         self._apply_profile_parameters(clean_p)
 
-    def evaluate_portfolio(self, proposed_weights: Dict[str, float]) -> RiskEvaluation:
+    def evaluate_portfolio(
+        self,
+        proposed_weights: Dict[str, float],
+        order_count: Optional[int] = None,
+        as_of_date: Optional[str] = None
+    ) -> RiskEvaluation:
         """
         Validates proposed portfolio weights against hard limits and current risk profile.
-        Computes VaR, CVaR, portfolio volatility, checks violations,
-        and generates compliant adjusted weights.
+        - `order_count`: actual number of BUY + SELL orders submitted today (capped at 5 by QDC rules).
+        - `as_of_date`: strict anti-lookahead cutoff date for Historical VaR/CVaR/Volatility computation.
         """
         violations = []
         warnings = []
 
         # 1. Clean weights: filter out negligible allocations
         clean_weights = {k: max(0.0, float(v)) for k, v in proposed_weights.items() if v > 0.0001}
-        order_count = len(clean_weights)
+        effective_order_count = len(clean_weights) if order_count is None else int(order_count)
         total_invested = sum(clean_weights.values())
         cash_pct = max(0.0, 1.0 - total_invested)
 
-        # 2. Maximum Order Count Check (QDC Competition Rule: Max 5 orders/day)
-        if order_count > self.max_daily_orders:
+        # 2. Maximum Order Count Check (QDC Competition Rule: Max 5 orders/day — BUY + SELL)
+        if effective_order_count > self.max_daily_orders:
             violations.append(
-                f"Order Count Breach: Proposed {order_count} assets, exceeding maximum limit of {self.max_daily_orders} daily orders."
+                f"Order Count Breach: Proposed {effective_order_count} daily orders, exceeding maximum limit of {self.max_daily_orders} daily orders."
             )
 
         # 3. Total Capital & Cash Reserve Check
@@ -179,8 +187,27 @@ class RiskManager:
                     f"Theme Concentration Breach: Theme '{theme}' has {weight*100:.1f}%, exceeding {self.max_theme_weight*100:.1f}% limit ({self.risk_profile})."
                 )
 
-        # 7. Quantitative Tail Risk (Volatility, Historical VaR & CVaR)
-        port_vol, var_95, cvar_95 = self.compute_portfolio_var(clean_weights)
+        # 6b. Ex-Dividend Risk Advisory for Distributing (DIST) ETFs (QDC FAQ Q11)
+        for ticker, weight in clean_weights.items():
+            meta = self.meta_map.get(ticker)
+            if meta and getattr(meta, "distribution_policy", "ACC").upper() == "DIST":
+                try:
+                    from src.pipeline.ex_dividend import get_ticker_ex_div_alert
+                    alert = get_ticker_ex_div_alert(ticker)
+                    if alert and alert.get("advisory"):
+                        warnings.append(alert["advisory"])
+                    else:
+                        warnings.append(
+                            f"Ex-Dividend Notice (QDC FAQ Q11): {ticker} is a Distributing (DIST) ETF. "
+                            f"Dividends are NOT credited to cash in QDC; verify no ex-dividend date falls in Dec 7-23."
+                        )
+                except Exception:
+                    warnings.append(
+                        f"Ex-Dividend Notice (QDC FAQ Q11): {ticker} is a Distributing (DIST) ETF (dividends not credited to cash)."
+                    )
+
+        # 7. Quantitative Tail Risk (Volatility, Historical VaR & CVaR — strictly <= as_of_date)
+        port_vol, var_95, cvar_95 = self.compute_portfolio_var(clean_weights, as_of_date=as_of_date)
 
         if port_vol > self.max_volatility_target:
             warnings.append(
@@ -189,8 +216,13 @@ class RiskManager:
 
         is_approved = len(violations) == 0
 
-        # 8. Auto-Rebalance to Limits (Orthogonal Projection onto Compliant Polytope)
-        adjusted_weights = self.auto_rebalance_to_limits(clean_weights) if not is_approved else clean_weights
+        # 8. Auto-Rebalance to Limits (Projection onto Compliant Polytope incl. Theme Cap)
+        max_h = self.max_daily_orders if order_count is None else None
+        adjusted_weights = (
+            self.auto_rebalance_to_limits(clean_weights, max_holdings=max_h)
+            if not is_approved
+            else clean_weights
+        )
 
         # 9. Formulate Risk Summary
         if is_approved:
@@ -228,20 +260,29 @@ class RiskManager:
             return True, [], eval_res.adjusted_weights
         return False, eval_res.violations, eval_res.adjusted_weights
 
-    def auto_rebalance_to_limits(self, raw_weights: Dict[str, float]) -> Dict[str, float]:
+    def auto_rebalance_to_limits(
+        self,
+        raw_weights: Dict[str, float],
+        max_holdings: Optional[int] = 5
+    ) -> Dict[str, float]:
         """
-        Projects non-compliant weights onto legal polytope.
-        Truncates to top 5, clamps single/leveraged/theme caps, and preserves required cash.
+        Projects non-compliant weights onto the MiFID II / QDC compliant polytope:
+          1. Optionally truncates to top `max_holdings` assets (for fresh single-day deployment).
+          2. Clamps single-asset, single-leveraged, and combined leveraged limits.
+          3. Clamps thematic concentration limits (`max_theme_weight`: 25% Conservative / 35% Mod & Agg).
+          4. Scales total invested weight to preserve required `min_cash_buffer`.
         """
         if not raw_weights:
             return {}
 
-        # 1. Truncate to top 5 assets by weight
-        sorted_assets = sorted(raw_weights.items(), key=lambda x: x[1], reverse=True)[:self.max_daily_orders]
+        # 1. Optionally truncate to max_holdings by weight
+        sorted_assets = sorted(raw_weights.items(), key=lambda x: x[1], reverse=True)
+        if max_holdings is not None:
+            sorted_assets = sorted_assets[:max_holdings]
         weights = dict(sorted_assets)
 
         # 2. Cap single asset & leveraged limits
-        capped_weights = {}
+        capped_weights: Dict[str, float] = {}
         total_lev = 0.0
 
         for tkr, w in weights.items():
@@ -255,7 +296,21 @@ class RiskManager:
             else:
                 capped_weights[tkr] = min(w, self.max_single_weight)
 
-        # 3. Scale total invested to respect cash buffer
+        # 3. Clamp Thematic Concentration Caps (max_theme_weight)
+        theme_buckets: Dict[str, List[str]] = {}
+        for tkr in capped_weights:
+            meta = self.meta_map.get(tkr)
+            theme = meta.theme if meta else "Other"
+            theme_buckets.setdefault(theme, []).append(tkr)
+
+        for theme, tkrs in theme_buckets.items():
+            theme_sum = sum(capped_weights[t] for t in tkrs)
+            if theme_sum > self.max_theme_weight:
+                t_scale = self.max_theme_weight / (theme_sum + 1e-12)
+                for t in tkrs:
+                    capped_weights[t] *= t_scale
+
+        # 4. Scale total invested to respect cash buffer
         max_investable = 1.0 - self.min_cash_buffer
         current_invested = sum(capped_weights.values())
 
@@ -265,18 +320,33 @@ class RiskManager:
 
         return {k: round(v, 4) for k, v in capped_weights.items() if v > 0.001}
 
-    def compute_portfolio_var(self, weights: Dict[str, float]) -> Tuple[float, float, float]:
-        """Computes portfolio volatility, 1-day 95% Historical VaR and Expected Shortfall."""
+    def compute_portfolio_var(
+        self,
+        weights: Dict[str, float],
+        as_of_date: Optional[str] = None
+    ) -> Tuple[float, float, float]:
+        """Computes portfolio volatility, 1-day 95% Historical VaR and Expected Shortfall strictly <= as_of_date."""
         if not weights or self.returns_df is None:
             return 0.0, 0.0, 0.0
 
-        available_tickers = [t for t in weights.keys() if t in self.returns_df.columns]
+        rdf = self.returns_df.loc[:as_of_date] if as_of_date else self.returns_df
+        if rdf.empty:
+            return 0.0, 0.0, 0.0
+
+        available_tickers = [t for t in weights.keys() if t in rdf.columns]
         if not available_tickers:
             return 0.0, 0.0, 0.0
 
-        sub_ret = self.returns_df[available_tickers]
+        sub_ret = rdf[available_tickers].dropna(how="all")
+        if sub_ret.empty:
+            return 0.0, 0.0, 0.0
+        # Use joint complete history when >= 30 overlapping sessions exist; otherwise fill pre-inception NaNs with 0
+        joint_ret = sub_ret.dropna(how="any")
+        eval_ret = joint_ret if len(joint_ret) >= 30 else sub_ret.fillna(0.0)
         w_vec = np.array([weights[t] for t in available_tickers])
-        port_daily_ret = sub_ret.dot(w_vec)
+        port_daily_ret = eval_ret.dot(w_vec).dropna()
+        if port_daily_ret.empty:
+            return 0.0, 0.0, 0.0
 
         port_vol_ann = float(port_daily_ret.std() * np.sqrt(252) * 100)
         var_95 = float(np.percentile(port_daily_ret, 5) * 100)

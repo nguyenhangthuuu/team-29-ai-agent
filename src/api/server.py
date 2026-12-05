@@ -29,14 +29,21 @@ from src.pipeline.portfolio_ledger import PortfolioLedger, LedgerSnapshot
 from src.pipeline.headline_audit import get_headline_audit_trail
 from src.pipeline.simulation_engine import SimulationEngine
 from src.pipeline.etf_stats import calculate_etf_universe_stats, METRIC_TOOLTIPS
+from src.pipeline.llm_router import get_llm_status
+from src.pipeline.ex_dividend import get_ex_dividend_calendar, get_ticker_ex_div_alert
+from src.pipeline.data_loader import run_pipeline as run_data_loader_pipeline
+from src.orchestration.logger import log_event
 from src.agents.advisory_copilot import generate_etf_advise_thesis
-from src.agents.technical import evaluate_all_etfs, evaluate_etf_technical, retrain_if_new_data
-from src.agents.macro import evaluate_macro_agent, fetch_market_macro_indicators
+from src.agents.technical import (
+    evaluate_all_etfs, evaluate_etf_technical, retrain_if_new_data, _TECH_SIGNALS_CACHE
+)
+from src.agents.macro import evaluate_macro_agent, fetch_market_macro_indicators, MacroBriefing
 from src.agents.risk import RiskManager, RISK_PROFILES, RiskEvaluation
 from src.agents.portfolio import PortfolioManagerAgent
 from src.orchestration.state import OrderItem, PortfolioProposal
+from src.orchestration.graph import build_advisory_graph
 
-app = FastAPI(title="Belfius ReBel Agentic Trader API", version="2.5.0")
+app = FastAPI(title="Belfius ReBel Agentic Trader API", version="2.6.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -50,9 +57,10 @@ app.add_middleware(
 PRICE_PATH = "data/etf_prices_eur.parquet"
 _prices_df: Optional[pd.DataFrame] = None
 
-# Institutional Simulation Engine Singleton
+# Institutional Simulation Engine & Unified LangGraph Pipeline Singletons
 sim_engine = SimulationEngine(price_path=PRICE_PATH)
 _ledger = sim_engine.ledger
+_advisory_graph = build_advisory_graph()
 
 _last_proposal: Optional[PortfolioProposal] = None
 _last_risk_eval: Optional[RiskEvaluation] = None
@@ -110,6 +118,14 @@ class ExecuteRequest(BaseModel):
     orders: List[Dict[str, Any]]
     risk_profile: str = "MODERATE"
     auto_step: bool = False
+
+
+class OrderTicketRequest(BaseModel):
+    trading_date: Optional[str] = None
+    orders: List[Dict[str, Any]]
+    risk_profile: str = "MODERATE"
+    executive_memo: Optional[str] = None
+    human_notes: Optional[str] = None
 
 
 def build_natural_macro_narrative(
@@ -170,6 +186,79 @@ def build_natural_macro_narrative(
     conclusion = f"Strategic Posture: ReBel maintains a prudent cash allocation of {cash_reserve:.1f}% to preserve downside liquidity while concentrating deployable capital into high-conviction momentum themes."
 
     return f"{regime_desc} {fed_desc}, while {ecb_desc}. {spread_desc} {vol_desc} {news_desc}\n\n{conclusion}"
+
+
+def build_dynamic_central_bank_sectors(
+    macro_briefing: MacroBriefing,
+    market_ind: Dict[str, float],
+) -> Dict[str, str]:
+    """
+    Dynamically synthesizes the 4 institutional macro-sector cards from live point-in-time
+    central bank indices (Fed/ECB Apel-Grimaldi HD, Uncertainty, Spread) and market telemetry
+    (US10Y, VIX, Brent, Gold, DXY, EUR/USD) — replacing static hardcoded strings.
+    """
+    fed_hd = float(macro_briefing.fed_hawkish_dovish_score)
+    ecb_hd = float(macro_briefing.ecb_hawkish_dovish_score)
+    spread = float(macro_briefing.transatlantic_policy_spread)
+    fed_unc = float(macro_briefing.fed_uncertainty_score)
+    ecb_unc = float(macro_briefing.ecb_uncertainty_score)
+    tilts = macro_briefing.theme_macro_tilts or {}
+
+    vix = float(market_ind.get("VIX", 16.5))
+    us10y = float(market_ind.get("US10Y", 4.25))
+    brent = float(market_ind.get("BRENT", 75.0))
+    gold = float(market_ind.get("GOLD", 2600.0))
+    dxy = float(market_ind.get("DXY", 104.0))
+    eurusd = float(market_ind.get("EURUSD", 1.08))
+
+    rates_bias = (
+        "restrictive inflation vigilance" if max(fed_hd, ecb_hd) > 0.20
+        else ("accommodative easing bias" if min(fed_hd, ecb_hd) < -0.20 else "data-dependent policy pause")
+    )
+    rates_text = (
+        f"Fed HD {fed_hd:+.2f} (Unc. {fed_unc:.1f}%) vs ECB HD {ecb_hd:+.2f} (Unc. {ecb_unc:.1f}%) signal {rates_bias}; "
+        f"US 10Y Treasury yield stands at {us10y:.2f}% under {macro_briefing.macro_regime} regime."
+    )
+
+    tech_tilt = float(tilts.get("Technology", 0.0))
+    eu_tilt = float(tilts.get("European Equities", 0.0))
+    def_tilt = float(tilts.get("Defensive Sectors", 0.0))
+    credit_tone = (
+        "elevated risk aversion favoring quality and defensive balance sheets" if vix > 20.0
+        else ("constructive risk appetite supporting cyclical and growth multiples" if vix < 16.0 else "selective rotation across corporate sectors")
+    )
+    credit_text = (
+        f"Implied volatility (VIX {vix:.1f}) reflects {credit_tone}; "
+        f"macro tilts favor EU Equities ({eu_tilt:+.2f}) and Defensives ({def_tilt:+.2f}) vs Tech ({tech_tilt:+.2f})."
+    )
+
+    energy_tilt = float(tilts.get("Energy & Commodities", 0.0))
+    metals_tilt = float(tilts.get("Precious Metals", 0.0))
+    oil_state = (
+        "elevated energy inflation pressure" if brent >= 85.0
+        else ("contained crude input costs" if brent <= 72.0 else "balanced crude supply-demand pricing")
+    )
+    energy_text = (
+        f"Brent crude at ${brent:.1f}/bbl indicates {oil_state} while Gold trades at ${gold:,.0f}/oz "
+        f"(Energy tilt {energy_tilt:+.2f}, Precious Metals tilt {metals_tilt:+.2f})."
+    )
+
+    em_tilt = float(tilts.get("Emerging Markets", 0.0))
+    fx_driver = (
+        "USD strength pressuring emerging markets" if dxy > 104.5
+        else ("softer USD cushioning global liquidity" if dxy < 101.0 else "range-bound transatlantic FX flows")
+    )
+    fx_text = (
+        f"Transatlantic policy spread ({spread:+.2f}) anchors EUR/USD at {eurusd:.4f} and DXY at {dxy:.1f}, "
+        f"indicating {fx_driver} (EM macro tilt {em_tilt:+.2f})."
+    )
+
+    return {
+        "Interest Rates & Inflation": rates_text,
+        "Corporate Growth & Credit": credit_text,
+        "Energy & Green Transition": energy_text,
+        "Trade, FX & Global Spreads": fx_text,
+    }
 
 
 # =====================================================================
@@ -247,6 +336,267 @@ def set_simulation_mode(req: ModeChangeRequest):
         sim_engine.set_interaction_mode(req.interaction_mode)
     sim_engine._save_state()
     return sim_engine.get_telemetry()
+
+
+@app.get("/api/llm/status")
+def get_llm_router_status():
+    """Returns live LLM provider, active Gemini model, call counts, cache hits, and token telemetry."""
+    return get_llm_status()
+
+
+@app.get("/api/etf/ex-dividend-calendar")
+def get_ex_dividend_calendar_endpoint(force_refresh: bool = False):
+    """
+    Returns Ex-Dividend risk profiles for all 8 Distributing (DIST) ETFs in the QDC universe.
+    Per QDC FAQ Q11, dividends are NOT credited to cash; price drops on ex-dividend dates directly reduce NAV.
+    """
+    cal = get_ex_dividend_calendar(force_refresh=force_refresh)
+    high_risk = [v["ticker"] for v in cal.values() if v.get("has_december_ex_div_history")]
+    return {
+        "total_dist_etfs": len(cal),
+        "high_december_risk_tickers": high_risk,
+        "qdc_rule_reference": "QDC FAQ Q11: Dividends are not credited to cash; portfolios are valued at closing prices only.",
+        "calendar": cal,
+    }
+
+
+@app.post("/api/data/refresh")
+def refresh_market_data():
+    """
+    One-click live market data refresh for QDC trading mornings (Dec 7, 10, 14, 17, 21):
+      1. Downloads latest EUR closing prices for all 50 Xetra/Brussels/Milan ETFs (with auto split repair).
+      2. Reloads in-memory price DataFrame and SimulationEngine dataset.
+      3. Clears stale Rebalance and Technical Signal caches.
+      4. Checks and retrains walk-forward Random Forest model if new closing dates arrived.
+    """
+    global _prices_df
+    try:
+        run_data_loader_pipeline()
+
+        # Reload parquet into memory and sync SimulationEngine
+        _prices_df = None
+        df = get_market_data()
+        sim_engine._load_prices()
+
+        # Invalidate all dependent caches
+        _REBALANCE_RESPONSE_CACHE.clear()
+        _TECH_SIGNALS_CACHE.clear()
+
+        latest_market_date = str(df.index.max().date()) if not df.empty else sim_engine.as_of_market_date
+        retrained, ml_msg, _ = retrain_if_new_data(df, force=False) if not df.empty else (False, "No data", {})
+
+        # Advance simulation state to next trading session anchored to the latest market close if behind
+        avail_dates = sim_engine.get_available_trading_dates()
+        if avail_dates and sim_engine.current_trading_date < avail_dates[-1]:
+            sim_engine.current_trading_date, sim_engine.as_of_market_date = sim_engine.resolve_dates(avail_dates[-1])
+            sim_engine._save_state()
+
+        log_event(
+            event_type="MARKET_DATA_REFRESHED",
+            node_name="data_pipeline",
+            payload={
+                "latest_market_date": latest_market_date,
+                "sessions": len(df),
+                "etf_count": int(df.shape[1]) if not df.empty else 0,
+                "ml_retrained": retrained,
+            },
+        )
+        return {
+            "success": True,
+            "latest_market_date": latest_market_date,
+            "current_trading_date": sim_engine.current_trading_date,
+            "as_of_market_date": sim_engine.as_of_market_date,
+            "sessions": len(df),
+            "etf_count": int(df.shape[1]) if not df.empty else 0,
+            "ml_retrained": retrained,
+            "ml_message": ml_msg,
+            "available_dates": avail_dates,
+            "message": f"Refreshed 50 EUR ETFs up to {latest_market_date} Close ({len(df)} sessions). {ml_msg}",
+        }
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        raise HTTPException(status_code=500, detail=f"Market data refresh failed: {str(e)}")
+
+
+@app.post("/api/export/order-ticket")
+def export_belfius_order_ticket(req: OrderTicketRequest):
+    """
+    Generates an official Belfius QDC Order Submission Ticket (CSV + Markdown + Compliance Checklist):
+      - Strictly orders SELL before BUY, capped at 5 orders (QDC FAQ Q7 & Q9).
+      - Computes exact EUR Amount and Fractional Units at Day T-1 Close price (QDC FAQ Q1 & Q4).
+      - Verifies post-trade Cash >= 0 (QDC FAQ Q5) and flags Distributing (DIST) Ex-Dividend risk (QDC FAQ Q11).
+      - Persists a permanent Markdown record under `logs/order_tickets/` for the Final Deliverable & AI Appendix.
+    """
+    import csv
+    import io
+
+    df = get_market_data()
+    t_req = req.trading_date or sim_engine.current_trading_date
+    t_date, as_of_date = sim_engine.resolve_dates(t_req)
+    date_slice = df.loc[:as_of_date] if not df.empty else df
+    meta_map = {e.ticker: e for e in ETF_UNIVERSE}
+
+    # Current pre-trade cash & positions marked to Day T-1 Close
+    current_prices = (
+        {col: float(date_slice[col].dropna().iloc[-1]) for col in date_slice.columns if not date_slice[col].dropna().empty}
+        if not date_slice.empty else {}
+    )
+    pre_trade_nav = _ledger.mark_to_market(current_prices) if current_prices else 10000.0
+    pre_trade_cash = float(_ledger.cash)
+
+    # Enforce SELL-first ordering and 5-order cap
+    raw_orders = list(req.orders or [])
+    over_5_cap = len(raw_orders) > 5
+    ordered_in = (
+        [o for o in raw_orders if str(o.get("action", "BUY")).upper() == "SELL"]
+        + [o for o in raw_orders if str(o.get("action", "BUY")).upper() != "SELL"]
+    )[:5]
+
+    ticket_rows: List[Dict[str, Any]] = []
+    total_sell_eur = 0.0
+    total_buy_eur = 0.0
+    ex_div_warnings: List[str] = []
+    special_notes: List[str] = []
+
+    for idx, o in enumerate(ordered_in, 1):
+        tkr = str(o.get("ticker", "")).strip()
+        action = str(o.get("action", "BUY")).upper()
+        meta = meta_map.get(tkr)
+        price = current_prices.get(tkr, float(o.get("limit_price_eur", 0.0)))
+        amount_eur = round(float(o.get("target_amount_eur", o.get("estimated_amount_eur", 0.0))), 2)
+        if amount_eur <= 0.0 and o.get("target_weight_pct"):
+            amount_eur = round(pre_trade_nav * (float(o["target_weight_pct"]) / 100.0), 2)
+        units = round(amount_eur / price, 6) if price > 0 else 0.0
+
+        if action == "SELL":
+            total_sell_eur += amount_eur
+        else:
+            total_buy_eur += amount_eur
+
+        dist_policy = getattr(meta, "distribution_policy", "ACC") if meta else "ACC"
+        ex_div_info = get_ticker_ex_div_alert(tkr) if dist_policy == "DIST" else None
+        if ex_div_info:
+            ex_div_warnings.append(ex_div_info["advisory"])
+        if tkr == "NASDAQ 3X":
+            special_notes.append(
+                "NASDAQ 3X (IE00BLRPRL42): Verify official Xetra (3QQQ) T-1 close on justETF/Börse Frankfurt before form submission."
+            )
+
+        ticket_rows.append({
+            "order_no": idx,
+            "action": action,
+            "ticker": tkr,
+            "full_name": meta.full_name if meta else tkr,
+            "isin": meta.isin if meta else "UNKNOWN",
+            "official_exchange": meta.exchange if meta else "Xetra (Deutsche Börse)",
+            "yf_symbol": meta.yf_symbol if meta else "N/A",
+            "t_minus_1_close_eur": round(price, 4),
+            "order_amount_eur": amount_eur,
+            "fractional_units": units,
+            "target_weight_pct": round(float(o.get("target_weight_pct", (amount_eur / max(1.0, pre_trade_nav)) * 100)), 2),
+            "distribution_policy": dist_policy,
+            "ex_dividend_risk": ex_div_info["risk_level"] if ex_div_info else "NONE",
+            "ex_dividend_dec_dates": ex_div_info.get("historical_dec_ex_divs", []) if ex_div_info else [],
+        })
+
+    post_trade_cash = round(pre_trade_cash + total_sell_eur - total_buy_eur, 2)
+    cash_sufficient = post_trade_cash >= -0.01
+    all_in_universe = all(r["isin"] != "UNKNOWN" for r in ticket_rows)
+
+    checklist = {
+        "order_count_valid": (len(ticket_rows) <= 5) and (not over_5_cap),
+        "total_orders": len(ticket_rows),
+        "sell_orders_count": sum(1 for r in ticket_rows if r["action"] == "SELL"),
+        "buy_orders_count": sum(1 for r in ticket_rows if r["action"] == "BUY"),
+        "cash_sufficient": cash_sufficient,
+        "pre_trade_nav_eur": round(pre_trade_nav, 2),
+        "pre_trade_cash_eur": round(pre_trade_cash, 2),
+        "total_sell_proceeds_eur": round(total_sell_eur, 2),
+        "total_buy_cost_eur": round(total_buy_eur, 2),
+        "post_trade_cash_eur": post_trade_cash,
+        "all_etfs_in_official_universe": all_in_universe,
+        "dist_etfs_in_ticket": [r["ticker"] for r in ticket_rows if r["distribution_policy"] == "DIST"],
+        "ex_dividend_warnings": ex_div_warnings,
+        "special_notes": special_notes,
+        "ready_for_belfius_form": (len(ticket_rows) <= 5) and (not over_5_cap) and cash_sufficient and all_in_universe,
+    }
+
+    # Build CSV export
+    csv_buf = io.StringIO()
+    writer = csv.writer(csv_buf)
+    writer.writerow([
+        "Order #", "Action", "Ticker", "ISIN", "Official Exchange",
+        "T-1 Close (EUR)", "Order Amount (EUR)", "Fractional Units", "Weight %", "Distribution"
+    ])
+    for r in ticket_rows:
+        writer.writerow([
+            r["order_no"], r["action"], r["ticker"], r["isin"], r["official_exchange"],
+            f"{r['t_minus_1_close_eur']:.4f}", f"{r['order_amount_eur']:.2f}",
+            f"{r['fractional_units']:.6f}", f"{r['target_weight_pct']:.2f}", r["distribution_policy"]
+        ])
+    csv_content = csv_buf.getvalue()
+
+    # Build Markdown Ticket & persist to logs/order_tickets/
+    memo_text = req.executive_memo or (_last_proposal.executive_memo if _last_proposal else "N/A")
+    md_lines = [
+        f"# Belfius QDC Order Submission Ticket — Session `{t_date}`",
+        f"- **Team:** Team 29 (No Fog Finance) | **Risk Profile:** `{req.risk_profile}`",
+        f"- **Execution Price Reference (Day T-1 Close):** `{as_of_date}` (EUR, zero FX, zero fees)",
+        f"- **Pre-Trade NAV:** €{pre_trade_nav:,.2f} | **Pre-Trade Cash:** €{pre_trade_cash:,.2f}",
+        f"- **SELL Proceeds:** €{total_sell_eur:,.2f} | **BUY Cost:** €{total_buy_eur:,.2f} | **Post-Trade Cash:** €{post_trade_cash:,.2f}",
+        f"- **Pre-Submission Check:** `{'READY' if checklist['ready_for_belfius_form'] else 'CHECK VIOLATIONS'}` ({len(ticket_rows)}/5 orders, Cash >= 0: `{cash_sufficient}`)",
+        "",
+        "## Orders to Submit (SELL First, Then BUY)",
+        "| # | Action | Ticker | ISIN | Exchange | T-1 Close (EUR) | Amount (EUR) | Fractional Units | Dist |",
+        "| :-: | :-: | :--- | :--- | :--- | :---: | :---: | :---: | :-: |",
+    ]
+    for r in ticket_rows:
+        md_lines.append(
+            f"| {r['order_no']} | **{r['action']}** | `{r['ticker']}` | `{r['isin']}` | {r['official_exchange']} "
+            f"| €{r['t_minus_1_close_eur']:.4f} | €{r['order_amount_eur']:,.2f} | `{r['fractional_units']:.6f}` | {r['distribution_policy']} |"
+        )
+    if ex_div_warnings:
+        md_lines.extend(["", "## Ex-Dividend Warnings (QDC FAQ Q11)"])
+        for w in ex_div_warnings:
+            md_lines.append(f"- ⚠️ {w}")
+    if special_notes:
+        md_lines.extend(["", "## Special Execution Notes"])
+        for sn in special_notes:
+            md_lines.append(f"- ℹ️ {sn}")
+    md_lines.extend(["", "## Investment Committee CIO Memo", memo_text])
+    if req.human_notes:
+        md_lines.extend(["", "## Human-in-the-Loop Approval Notes", req.human_notes])
+    md_content = "\n".join(md_lines) + "\n"
+
+    ticket_dir = os.path.join("logs", "order_tickets")
+    os.makedirs(ticket_dir, exist_ok=True)
+    ts_tag = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d_%H%M%S")
+    saved_path = os.path.join(ticket_dir, f"session_{t_date}_{ts_tag}.md")
+    with open(saved_path, "w", encoding="utf-8") as f:
+        f.write(md_content)
+
+    log_event(
+        event_type="BELFIUS_ORDER_TICKET_EXPORTED",
+        node_name="order_ticket_exporter",
+        payload={
+            "trading_date": t_date,
+            "as_of_date": as_of_date,
+            "saved_path": saved_path,
+            "checklist": checklist,
+            "orders": ticket_rows,
+        },
+    )
+
+    return {
+        "trading_date": t_date,
+        "as_of_date": as_of_date,
+        "saved_markdown_path": saved_path,
+        "checklist": checklist,
+        "rows": ticket_rows,
+        "csv_content": csv_content,
+        "markdown_content": md_content,
+    }
 
 
 @app.get("/api/etf/universe-stats")
@@ -334,9 +684,10 @@ def run_rebalance(req: RebalanceRequest):
         sim_engine.risk_profile = req.risk_profile
         sim_engine.set_interaction_mode(req.mode)
 
-        # Quick Cache Check for Mandate Mode
+        # Quick Cache Check for Mandate Mode (keyed by exact holdings, cash, and user arguments)
         is_mandate = req.mode.upper() == "MANDATE"
-        cache_key = f"{t_date}_{as_of_date}_{req.risk_profile}_{req.mode.upper()}_{len(_ledger.positions)}"
+        holdings_sig = ",".join(f"{k}:{round(v.shares, 2)}" for k, v in sorted(_ledger.positions.items()))
+        cache_key = f"{t_date}_{as_of_date}_{req.risk_profile}_{req.mode.upper()}_{holdings_sig}_{round(_ledger.cash, 0)}_{req.user_arguments or ''}"
         now_ts = time.time()
         if is_mandate and cache_key in _REBALANCE_RESPONSE_CACHE:
             if now_ts - _REBALANCE_RESPONSE_CACHE[cache_key][0] < 600:
@@ -356,86 +707,141 @@ def run_rebalance(req: RebalanceRequest):
         current_nav = _ledger.mark_to_market(current_prices) if current_prices else 10000.0
         meta_map = {e.ticker: e for e in ETF_UNIVERSE}
 
-        # 2. Technical Agent (evaluated on historical data up to as_of_date)
-        tech_signals = evaluate_all_etfs(date_slice)
-        _last_signals = tech_signals
-
-        # 3. Macro Agent (Strict Anti-Lookahead: reference_date = as_of_date)
-        macro_briefing = evaluate_macro_agent(trading_date=t_date, reference_date=as_of_date)
-        _last_macro = macro_briefing
-
-        # 4. Portfolio & Risk Engine
-        risk_engine = RiskManager(risk_profile=req.risk_profile)
-        pm_agent = PortfolioManagerAgent(risk_manager=risk_engine)
-
-        # Mode Branching: MANDATE vs ADVISE
+        # Mode Branching: MANDATE (Unified LangGraph 5-Node Pipeline) vs ADVISE (Discretionary Copilot)
+        used_langgraph = False
         if req.mode.upper() == "ADVISE" and req.custom_orders:
-            # Custom Orders provided by investor in Advise Mode
-            valid_orders_in = [o for o in req.custom_orders if o.get("ticker") in meta_map]
-            total_custom_pct = sum(float(o.get("target_weight_pct", 0.0)) for o in valid_orders_in)
+            # 2. Technical Agent (evaluated on historical data up to as_of_date)
+            tech_signals = evaluate_all_etfs(date_slice)
+            _last_signals = tech_signals
 
-            # Cap individual weight at max profile allowance (e.g. 18% for Moderate, 20% for Aggressive)
-            max_single_cap = 0.20 if req.risk_profile.upper() == "AGGRESSIVE" else (0.12 if req.risk_profile.upper() == "CONSERVATIVE" else 0.18)
+            # 3. Macro Agent (Strict Anti-Lookahead: reference_date = as_of_date)
+            macro_briefing = evaluate_macro_agent(trading_date=t_date, reference_date=as_of_date)
+            _last_macro = macro_briefing
 
-            custom_weights_dict = {}
-            for o in valid_orders_in:
+            # 4. Portfolio & Risk Engine
+            risk_engine = RiskManager(risk_profile=req.risk_profile)
+
+            # Custom Orders provided by investor in Advise Mode (supports explicit BUY and SELL, max 5 orders)
+            valid_orders_in = [o for o in req.custom_orders if o.get("ticker") in meta_map][:5]
+            max_single_cap = risk_engine.max_single_weight
+
+            # Project post-trade portfolio starting from current holdings
+            post_values = {t: float(pos.market_value) for t, pos in _ledger.positions.items() if pos.market_value > 1.0}
+            avail_cash = float(_ledger.cash)
+            order_items: List[OrderItem] = []
+
+            # Process SELL orders first so proceeds fund BUY orders (QDC FAQ Q9)
+            sell_in = [o for o in valid_orders_in if str(o.get("action", "BUY")).upper() == "SELL"]
+            buy_in = [o for o in valid_orders_in if str(o.get("action", "BUY")).upper() != "SELL"]
+
+            for o in sell_in:
                 tkr = o["ticker"]
-                raw_w = min(max_single_cap, max(0.02, float(o.get("target_weight_pct", 10.0)) / 100.0))
-                custom_weights_dict[tkr] = round(raw_w, 4)
+                held_val = post_values.get(tkr, 0.0)
+                if held_val <= 1.0:
+                    continue
+                req_pct = float(o.get("target_weight_pct", 0.0))
+                req_amt = float(o.get("target_amount_eur", 0.0))
+                sell_amt = req_amt if req_amt > 0.0 else (current_nav * (req_pct / 100.0) if req_pct > 0.0 else held_val)
+                sell_amt = min(held_val, sell_amt)
+                if sell_amt >= held_val * 0.985:
+                    sell_amt = held_val
+                    post_values.pop(tkr, None)
+                else:
+                    post_values[tkr] = held_val - sell_amt
+                avail_cash += sell_amt
 
-            # Normalize if sum exceeds deployable capital
-            min_cash = 0.08 if req.risk_profile.upper() == "AGGRESSIVE" else (0.20 if req.risk_profile.upper() == "CONSERVATIVE" else 0.12)
-            max_investable = 1.0 - min_cash
-            if sum(custom_weights_dict.values()) > max_investable:
-                scale = max_investable / sum(custom_weights_dict.values())
-                custom_weights_dict = {t: round(w * scale, 4) for t, w in custom_weights_dict.items()}
-
-            risk_eval = risk_engine.evaluate_portfolio(custom_weights_dict)
-            final_weights = risk_eval.adjusted_weights if not risk_eval.is_approved else custom_weights_dict
-
-            order_items = []
-            for tkr, w in final_weights.items():
-                amt = round(current_nav * w, 2)
                 sig = tech_signals.get(tkr)
                 p_close = current_prices.get(tkr, 100.0)
-                thesis_data = generate_etf_advise_thesis(tkr, sig, macro_briefing, p_close, as_of_date)
+                thesis_data = generate_etf_advise_thesis(tkr, sig, macro_briefing, p_close, as_of_date, action="SELL")
                 order_items.append(OrderItem(
                     ticker=tkr,
-                    action="BUY",
-                    target_weight_pct=round(w * 100, 1),
-                    estimated_amount_eur=amt,
+                    action="SELL",
+                    target_weight_pct=round((sell_amt / max(1.0, current_nav)) * 100, 1),
+                    estimated_amount_eur=round(sell_amt, 2),
                     rationale=thesis_data["executive_mini_thesis"]
                 ))
 
-            actual_cash = round((1.0 - sum(final_weights.values())) * 100, 1)
+            # Process BUY orders within available cash and profile caps
+            min_cash_eur = current_nav * risk_engine.min_cash_buffer
+            deployable_cash = max(0.0, avail_cash - min_cash_eur) if not _ledger.positions else max(0.0, avail_cash)
+            for o in buy_in:
+                tkr = o["ticker"]
+                raw_w = min(max_single_cap, max(0.02, float(o.get("target_weight_pct", 10.0)) / 100.0))
+                desired_amt = round(current_nav * raw_w, 2)
+                buy_amt = round(min(desired_amt, deployable_cash), 2)
+                if buy_amt < 1.0:
+                    continue
+                post_values[tkr] = post_values.get(tkr, 0.0) + buy_amt
+                deployable_cash = max(0.0, deployable_cash - buy_amt)
+                sig = tech_signals.get(tkr)
+                p_close = current_prices.get(tkr, 100.0)
+                thesis_data = generate_etf_advise_thesis(tkr, sig, macro_briefing, p_close, as_of_date, action="BUY")
+                order_items.append(OrderItem(
+                    ticker=tkr,
+                    action="BUY",
+                    target_weight_pct=round((buy_amt / max(1.0, current_nav)) * 100, 1),
+                    estimated_amount_eur=buy_amt,
+                    rationale=thesis_data["executive_mini_thesis"]
+                ))
+
+            post_weights = {t: round(v / max(1.0, current_nav), 4) for t, v in post_values.items() if v > 1.0}
+            risk_eval = risk_engine.evaluate_portfolio(post_weights, order_count=len(order_items), as_of_date=as_of_date)
+            actual_cash = round(max(0.0, (1.0 - sum(post_weights.values())) * 100), 1)
             proposal = PortfolioProposal(
                 investment_theme=f"Investor Discretionary Portfolio ({req.risk_profile})",
                 macro_regime=macro_briefing.macro_regime,
-                orders=order_items,
+                orders=order_items[:5],
                 cash_weight_pct=actual_cash,
                 executive_memo=(
                     f"Investor Advisory Mandate for {t_date} [Risk Profile: {req.risk_profile}]:\n"
                     f"Macro State: {macro_briefing.macro_regime} | Execution anchored to {as_of_date} Close.\n"
-                    f"Discretionary allocation across {len(order_items)} user-selected assets with {actual_cash:.1f}% cash reserve."
+                    f"Discretionary allocation across {len(order_items)} user-selected order(s) with {actual_cash:.1f}% post-trade cash reserve."
                 ),
                 alternative_candidates=[]
             )
-        else:
-            # Autonomous Mandate Mode: Top 5 Multi-Agent Selection with Conviction Sizing
-            proposal, risk_eval = pm_agent.construct_portfolio(
-                trading_date=t_date,
-                tech_signals={t: s.model_dump() for t, s in tech_signals.items()},
-                macro_briefing=macro_briefing,
-                starting_capital_eur=current_nav,
-                risk_profile=req.risk_profile,
-                user_arguments=req.user_arguments,
-                current_holdings=_ledger.positions
+            log_event(
+                event_type="ADVISE_PORTFOLIO_AUDIT",
+                node_name="advisory_copilot_api",
+                payload={
+                    "trading_date": t_date,
+                    "as_of_date": as_of_date,
+                    "risk_profile": req.risk_profile,
+                    "orders": [o.model_dump() for o in proposal.orders],
+                    "is_risk_approved": risk_eval.is_approved,
+                    "violations": risk_eval.violations,
+                    "warnings": risk_eval.warnings,
+                }
             )
+        else:
+            # Unified LangGraph 5-Node Pipeline: Data -> Technical -> Macro -> Risk -> Portfolio Manager
+            used_langgraph = True
+            serialized_holdings = {t: pos.model_dump() for t, pos in _ledger.positions.items()}
+            graph_state = _advisory_graph.invoke(
+                {
+                    "trading_date": t_date,
+                    "as_of_date": as_of_date,
+                    "reference_date": as_of_date,
+                    "starting_capital_eur": current_nav,
+                    "portfolio_nav": current_nav,
+                    "risk_profile": req.risk_profile,
+                    "service_model": req.mode.upper(),
+                    "user_arguments": req.user_arguments,
+                    "current_holdings": serialized_holdings,
+                    "skip_retrain": True,
+                },
+                config={"configurable": {"thread_id": f"cockpit-{t_date}-{req.risk_profile}-{int(now_ts)}"}},
+            )
+            tech_signals = graph_state["tech_signals"]
+            macro_briefing = MacroBriefing(**graph_state["macro_briefing_obj"])
+            proposal = PortfolioProposal(**graph_state["proposal_obj"])
+            risk_eval = RiskEvaluation(**graph_state["risk_evaluation"])
+            _last_signals = tech_signals
+            _last_macro = macro_briefing
 
         _last_proposal = proposal
         _last_risk_eval = risk_eval
 
-        market_ind = fetch_market_macro_indicators()
+        market_ind = fetch_market_macro_indicators(as_of_date=as_of_date)
         vix = float(market_ind.get("VIX", 16.5))
         gold = float(market_ind.get("GOLD", 2600.0))
         brent = float(market_ind.get("BRENT", 75.0))
@@ -463,15 +869,25 @@ def run_rebalance(req: RebalanceRequest):
                 if len(t_series) >= 2:
                     chg_30d = round(((t_series.iloc[-1] - t_series.iloc[0]) / t_series.iloc[0]) * 100, 2)
 
+            dist_policy = getattr(m, "distribution_policy", "ACC") if m else "ACC"
+            ex_div_alert = get_ticker_ex_div_alert(o.ticker) if dist_policy == "DIST" else None
+            units_est = round(o.estimated_amount_eur / price, 6) if price > 0 else 0.0
+
             orders_out.append({
                 "ticker": o.ticker,
                 "full_name": m.full_name if m else o.ticker,
                 "theme": m.theme if m else "Broad Market",
                 "isin": m.isin if m else "N/A",
+                "exchange": getattr(m, "exchange", "Xetra (Deutsche Börse)") if m else "Xetra (Deutsche Börse)",
+                "distribution_policy": dist_policy,
+                "ex_dividend_risk": ex_div_alert["risk_level"] if ex_div_alert else "NONE",
+                "ex_dividend_advisory": ex_div_alert["advisory"] if ex_div_alert else None,
+                "ex_dividend_dec_dates": ex_div_alert.get("historical_dec_ex_divs", []) if ex_div_alert else [],
                 "action": o.action,
                 "target_weight_pct": round(o.target_weight_pct, 2),
                 "target_amount_eur": round(o.estimated_amount_eur, 2),
                 "limit_price_eur": round(price, 4),
+                "fractional_units": units_est,
                 "conviction_score": round(conviction, 3),
                 "momentum_label": sig_dict.get("trend", sig_dict.get("primary_trend", "BULLISH")),
                 "thesis_memo": o.rationale,
@@ -619,9 +1035,11 @@ def run_rebalance(req: RebalanceRequest):
             "as_of_date": as_of_date,
             "mode": sim_engine.mode,
             "interaction_mode": sim_engine.interaction_mode,
+            "orchestration_engine": "langgraph_advisory_5node" if used_langgraph else "advisory_copilot_discretionary",
             "investment_theme": proposal.investment_theme,
             "macro_regime": proposal.macro_regime,
             "cash_weight_pct": round(proposal.cash_weight_pct, 2),
+            "cio_executive_memo": proposal.executive_memo,
             "orders": orders_out,
             "alternative_candidates": alternatives_out,
             "portfolio_chart": portfolio_chart,
@@ -631,7 +1049,7 @@ def run_rebalance(req: RebalanceRequest):
                 "var_95_daily_pct": round(risk_eval.var_95_daily_pct, 2),
                 "cvar_95_daily_pct": round(risk_eval.cvar_95_daily_pct, 2),
                 "leveraged_weight_pct": round(risk_eval.leveraged_exposure_pct * 100, 2),
-                "cash_buffer_pct": round(risk_eval.cash_reserve_pct, 2),
+                "cash_buffer_pct": round(risk_eval.cash_reserve_pct * 100, 2),
                 "theme_weights": {k: round(v * 100, 2) for k, v in risk_eval.theme_concentrations.items()},
                 "critique_memos": risk_eval.violations + risk_eval.warnings,
                 "recommendations": [risk_eval.risk_summary]
@@ -647,12 +1065,7 @@ def run_rebalance(req: RebalanceRequest):
                 "theme_macro_tilts": {k: round(v, 2) for k, v in macro_briefing.theme_macro_tilts.items()},
                 "tail_risk_alerts": macro_briefing.tail_risk_alerts,
                 "executive_summary": natural_summary,
-                "central_bank_sectors": {
-                    "Interest Rates & Inflation": "Fed & ECB maintain restrictive bias; core services disinflation remains gradual.",
-                    "Corporate Growth & Credit": "Eurozone corporate credit conditions remain stable with moderate bank lending spreads.",
-                    "Energy & Green Transition": "Comfortable European natural gas inventories provide structural mitigation against winter shocks.",
-                    "Trade, FX & Global Spreads": "Transatlantic policy spread anchors EUR/USD within competitive industrial corridor."
-                }
+                "central_bank_sectors": build_dynamic_central_bank_sectors(macro_briefing, market_ind)
             },
             "headlines": headlines_out,
             "headline_window": {
@@ -661,6 +1074,7 @@ def run_rebalance(req: RebalanceRequest):
                 "total_headlines": len(headlines_out),
                 "sync_frequency": "HOURLY (0:00 - 23:00 CET)" if sim_engine.mode == "PRACTICE_LIVE" else "DAILY (0:00 CET)"
             },
+            "llm_status": get_llm_status(),
             "notice_banner": (
                 f"Trading Session {t_date} | "
                 f"Execution price and quantitative models anchored to {as_of_date} Close (Day T-1)."
@@ -725,7 +1139,22 @@ def swap_candidate(req: SwapRequest):
     # Re-evaluate Risk
     risk_engine = RiskManager(risk_profile=req.risk_profile)
     weights_dict = {o["ticker"]: o["target_weight_pct"] / 100.0 for o in new_orders}
-    risk_eval = risk_engine.evaluate_portfolio(weights_dict)
+    risk_eval = risk_engine.evaluate_portfolio(weights_dict, order_count=len(new_orders), as_of_date=as_of_date)
+
+    log_event(
+        event_type="HITL_CANDIDATE_SWAP",
+        node_name="hitl_swap_api",
+        payload={
+            "trading_date": t_date,
+            "as_of_date": as_of_date,
+            "removed_ticker": req.remove_ticker,
+            "added_ticker": req.add_ticker,
+            "risk_profile": req.risk_profile,
+            "is_risk_approved": risk_eval.is_approved,
+            "violations": risk_eval.violations,
+            "warnings": risk_eval.warnings,
+        }
+    )
 
     return {
         "orders": new_orders,
@@ -733,7 +1162,7 @@ def swap_candidate(req: SwapRequest):
             "passed": risk_eval.is_approved,
             "status": "PASSED" if risk_eval.is_approved else "WARNING",
             "var_95_daily_pct": round(risk_eval.var_95_daily_pct, 2),
-            "cash_buffer_pct": round(risk_eval.cash_reserve_pct, 2),
+            "cash_buffer_pct": round(risk_eval.cash_reserve_pct * 100, 2),
             "theme_weights": {k: round(v * 100, 2) for k, v in risk_eval.theme_concentrations.items()},
             "critique_memos": risk_eval.violations + risk_eval.warnings
         }
@@ -774,8 +1203,23 @@ def execute_orders(req: ExecuteRequest):
         target_orders=target_orders,
         current_prices=current_prices,
         trade_date=t_date,
-        var_95=0.0,
-        cvar_95=0.0
+        var_95=_last_risk_eval.var_95_daily_pct if _last_risk_eval else 0.0,
+        cvar_95=_last_risk_eval.cvar_95_daily_pct if _last_risk_eval else 0.0
+    )
+
+    log_event(
+        event_type="HITL_TRADE_EXECUTION",
+        node_name="hitl_execute_api",
+        payload={
+            "trading_date": t_date,
+            "as_of_date": as_of_date,
+            "risk_profile": req.risk_profile,
+            "executed_orders": target_orders,
+            "post_trade_nav": round(snapshot.total_nav, 2),
+            "post_trade_cash": round(snapshot.cash, 2),
+            "holdings_count": len(snapshot.holdings),
+            "auto_step": req.auto_step,
+        }
     )
 
     message = f"Successfully executed {len(target_orders)} orders for session {t_date} at {as_of_date} Close (Day T-1)."

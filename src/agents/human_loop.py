@@ -101,8 +101,13 @@ class HumanInTheLoopAgent:
 
             # Execute rebalancing directly into Portfolio Ledger
             target_order_inputs = [
-                {"ticker": o["ticker"], "weight": o["target_weight_pct"], "amount": o["estimated_amount_eur"]}
-                for o in final_orders
+                {
+                    "ticker": o["ticker"],
+                    "action": str(o.get("action", "BUY")).upper(),
+                    "weight": float(o["target_weight_pct"]) / 100.0,
+                    "amount": float(o["estimated_amount_eur"])
+                }
+                for o in final_orders[:5]
             ]
             snapshot = self.ledger.execute_rebalancing(
                 target_orders=target_order_inputs,
@@ -193,7 +198,8 @@ class HumanInTheLoopAgent:
                 macro_briefing=macro_obj,
                 starting_capital_eur=capital,
                 risk_profile=risk_profile,
-                user_arguments=user_argument
+                user_arguments=user_argument,
+                current_holdings=self.ledger.positions
             )
 
             print("\n--- REVISED PROPOSAL ADDRESSING YOUR ARGUMENT ---")
@@ -278,8 +284,13 @@ class HumanInTheLoopAgent:
         snapshot_dict = None
         if final_orders:
             target_order_inputs = [
-                {"ticker": o["ticker"], "weight": o["target_weight_pct"], "amount": o["estimated_amount_eur"]}
-                for o in final_orders
+                {
+                    "ticker": o["ticker"],
+                    "action": str(o.get("action", "BUY")).upper(),
+                    "weight": float(o["target_weight_pct"]) / 100.0,
+                    "amount": float(o["estimated_amount_eur"])
+                }
+                for o in final_orders[:5]
             ]
             snapshot = self.ledger.execute_rebalancing(
                 target_orders=target_order_inputs,

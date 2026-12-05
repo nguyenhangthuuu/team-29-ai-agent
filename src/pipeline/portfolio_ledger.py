@@ -205,107 +205,151 @@ class PortfolioLedger:
         cvar_95: float = 0.0
     ) -> LedgerSnapshot:
         """
-        Executes orders strictly capped at 5 orders per session (QDC competition rule).
-        All suggested and accepted orders in target_orders are recorded as-is in the trade ledger (pledger).
-        Liquidates replaced holdings to ensure target allocations are fully funded.
+        Executes explicit BUY and SELL orders strictly capped at 5 orders per session (QDC FAQ Q7 & Q9).
+        - ZERO silent liquidation: existing holdings without an explicit SELL order are HELD untouched.
+        - Explicit SELL orders execute FIRST so cash proceeds become immediately available (QDC FAQ Q9).
+        - Explicit BUY orders execute SECOND, strictly constrained by available cash (cash >= 0, QDC FAQ Q5).
+          If total buys exceed available cash, excess is reduced/truncated starting from the last buy order.
+        - Every executed BUY and SELL is immutably recorded in trade_history (data/trade_history.json).
         """
-        # 1. Update MtM prior to trade
+        # 1. Update Mark-to-Market prior to trade (at Day T-1 Close prices)
         prev_nav = self.mark_to_market(current_prices)
         if prev_nav <= 0.0:
             prev_nav = self.initial_capital
-        
-        # Enforce strict maximum 5 orders per session
-        orders_to_execute = target_orders[:5]
 
-        # First execute any explicit SELL orders so cash proceeds become available
+        # Enforce strict maximum 5 orders per session (BUY + SELL combined)
+        orders_to_execute = list(target_orders[:5])
+
         sell_orders = [o for o in orders_to_execute if str(o.get("action", "BUY")).upper() == "SELL"]
         buy_orders = [o for o in orders_to_execute if str(o.get("action", "BUY")).upper() != "SELL"]
 
-        # Liquidate replaced positions so cash is pooled for the new allocation
-        target_buy_tickers = {o["ticker"] for o in buy_orders}
-        for tkr, pos in list(self.positions.items()):
-            if tkr not in target_buy_tickers or any(o["ticker"] == tkr for o in sell_orders):
-                p_curr = float(current_prices.get(tkr, pos.current_price))
-                proceeds = pos.shares * p_curr
-                self.cash += proceeds
-                self.positions.pop(tkr, None)
-
-        # 2. Execute explicit SELL orders
+        # 2. Execute explicit SELL orders FIRST to unlock cash proceeds
         for order in sell_orders:
             tkr = order["ticker"]
+            current_pos = self.positions.get(tkr)
+            if not current_pos or current_pos.shares <= 1e-6:
+                continue
+
             p_curr = float(current_prices.get(tkr, 0.0))
             if p_curr <= 0.0:
-                p_curr = float(order.get("limit_price_eur", order.get("limit_price", 100.0)))
-            current_pos = self.positions.get(tkr)
-            if not current_pos or current_pos.shares <= 1e-4:
+                p_curr = float(order.get("limit_price_eur", order.get("limit_price", current_pos.current_price)))
+            if p_curr <= 0.0:
                 continue
-            sell_shares = current_pos.shares
+
+            current_pos_val = current_pos.shares * p_curr
+            req_amount = float(order.get("amount", 0.0))
+            req_shares = float(order.get("shares", 0.0))
+            full_exit = bool(order.get("full_exit", False))
+
+            if full_exit or (req_amount <= 0.0 and req_shares <= 0.0):
+                sell_shares = current_pos.shares
+            elif req_shares > 0.0:
+                sell_shares = min(current_pos.shares, req_shares)
+            else:
+                # If requested sell amount is >= 98.5% of position value, close entire position cleanly
+                if req_amount >= current_pos_val * 0.985:
+                    sell_shares = current_pos.shares
+                else:
+                    sell_shares = min(current_pos.shares, req_amount / p_curr)
+
+            if sell_shares <= 1e-6:
+                continue
+
             proceeds = sell_shares * p_curr
             self.cash += proceeds
-            self.positions.pop(tkr, None)
+
+            remaining_shares = current_pos.shares - sell_shares
+            if remaining_shares <= 1e-4 or (remaining_shares * p_curr) < 1.0:
+                self.positions.pop(tkr, None)
+            else:
+                current_pos.shares = remaining_shares
+                current_pos.current_price = p_curr
+                current_pos.market_value = remaining_shares * p_curr
+                current_pos.unrealized_pnl = (p_curr - current_pos.avg_entry_price) * remaining_shares
 
             self.trade_history.append(TradeRecord(
                 trade_date=trade_date,
                 ticker=tkr,
                 action="SELL",
-                shares=round(sell_shares, 4),
+                shares=round(sell_shares, 6),
                 price=round(p_curr, 4),
                 total_amount=round(proceeds, 2),
                 fee=0.0
             ))
 
-        # 3. Execute BUY orders: record every suggested and accepted order as-is into pledger
-        total_allocated = 0.0
+        # 3. Execute explicit BUY orders SECOND (strictly funded by available cash; zero borrowing)
+        remaining_buy_slots = len(buy_orders)
         for order in buy_orders:
             tkr = order["ticker"]
             p_curr = float(current_prices.get(tkr, 0.0))
             if p_curr <= 0.0:
-                p_curr = float(order.get("limit_price_eur", order.get("limit_price", 100.0)))
+                p_curr = float(order.get("limit_price_eur", order.get("limit_price", 0.0)))
             if p_curr <= 0.0:
-                p_curr = 100.0
+                remaining_buy_slots = max(1, remaining_buy_slots - 1)
+                continue
 
-            target_amount = float(order.get("amount", 0.0))
-            target_weight = float(order.get("weight", 0.0))
-            if target_amount <= 0.0 and target_weight > 0.0:
-                target_amount = target_weight * prev_nav
-            
-            # If target amount is still 0, default to equal share of deployable nav
-            if target_amount <= 0.0:
-                target_amount = (prev_nav * 0.85) / max(1, len(buy_orders))
+            req_amount = float(order.get("amount", 0.0))
+            req_weight = float(order.get("weight", 0.0))
+            # Normalize percentage-format weight defensively (e.g. 18.0 -> 0.18)
+            if req_weight > 1.0:
+                req_weight = req_weight / 100.0
 
-            shares = target_amount / p_curr
-            total_allocated += target_amount
+            if req_amount <= 0.0 and req_weight > 0.0:
+                req_amount = req_weight * prev_nav
+            if req_amount <= 0.0:
+                req_amount = self.cash / max(1, remaining_buy_slots)
 
-            self.positions[tkr] = Position(
-                ticker=tkr,
-                shares=shares,
-                avg_entry_price=p_curr,
-                current_price=p_curr,
-                market_value=target_amount,
-                unrealized_pnl=0.0,
-                weight_pct=round((target_amount / (prev_nav + 1e-9)) * 100, 2)
-            )
+            # QDC FAQ Q5 & Q7: Cash can never go below zero; clip excess buy order to available cash
+            actual_amount = min(req_amount, max(0.0, self.cash))
+            remaining_buy_slots = max(1, remaining_buy_slots - 1)
 
-            # Record in pledger as-is without skipping
+            if actual_amount < 1.0:
+                continue
+
+            new_shares = actual_amount / p_curr
+            self.cash = max(0.0, self.cash - actual_amount)
+
+            if tkr in self.positions:
+                existing = self.positions[tkr]
+                total_shares = existing.shares + new_shares
+                weighted_avg_price = (
+                    (existing.shares * existing.avg_entry_price) + actual_amount
+                ) / (total_shares + 1e-12)
+                existing.shares = total_shares
+                existing.avg_entry_price = weighted_avg_price
+                existing.current_price = p_curr
+                existing.market_value = total_shares * p_curr
+                existing.unrealized_pnl = (p_curr - weighted_avg_price) * total_shares
+            else:
+                self.positions[tkr] = Position(
+                    ticker=tkr,
+                    shares=new_shares,
+                    avg_entry_price=p_curr,
+                    current_price=p_curr,
+                    market_value=actual_amount,
+                    unrealized_pnl=0.0,
+                    weight_pct=round((actual_amount / (prev_nav + 1e-9)) * 100, 2)
+                )
+
             self.trade_history.append(TradeRecord(
                 trade_date=trade_date,
                 ticker=tkr,
                 action="BUY",
-                shares=round(shares, 4),
+                shares=round(new_shares, 6),
                 price=round(p_curr, 4),
-                total_amount=round(target_amount, 2),
+                total_amount=round(actual_amount, 2),
                 fee=0.0
             ))
 
-        self.cash = max(0.0, prev_nav - total_allocated)
         self._save_trade_history()
 
         # 4. Final Mark-to-Market & Period PnL
         final_nav = self.mark_to_market(current_prices)
         invested = sum(p.market_value for p in self.positions.values())
-        
-        period_pnl = final_nav - prev_nav if self.snapshots else 0.0
-        period_ret = (period_pnl / (prev_nav + 1e-9)) * 100 if self.snapshots else 0.0
+
+        last_snap_nav = self.snapshots[-1].total_nav if self.snapshots else self.initial_capital
+        period_pnl = final_nav - last_snap_nav if self.snapshots else 0.0
+        period_ret = (period_pnl / (last_snap_nav + 1e-9)) * 100 if self.snapshots else 0.0
         cum_ret = ((final_nav / self.initial_capital) - 1.0) * 100
 
         holdings_dict = {
@@ -379,8 +423,6 @@ class PortfolioLedger:
         self.snapshots = [s for s in self.snapshots if s.trade_date != trade_date]
         self.snapshots.append(snapshot)
         self._persist_snapshot(snapshot)
-        return snapshot
-
         return snapshot
 
     def _persist_snapshot(self, snapshot: LedgerSnapshot):
