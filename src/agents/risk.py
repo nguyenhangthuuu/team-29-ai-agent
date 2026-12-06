@@ -111,6 +111,13 @@ class RiskManager:
         self.min_cash_buffer = params["min_cash_buffer"]
         self.max_volatility_target = params["max_volatility_target"]
         self.max_var_target = params["max_var_target"]
+        # Institutional Passive Market Drift Tolerance Bands (UCITS / MiFID II Control Band)
+        # Prevents uneconomic micro-trims (€30-€90) on untouched holdings that drift mildly
+        # from mark-to-market gains, while enforcing strict active caps on all new BUY orders.
+        self.passive_single_drift_band: float = 0.02      # +2.0% (e.g. Moderate 18% -> 20% legal cap)
+        self.passive_theme_drift_band: float = 0.02       # +2.0% (e.g. Moderate 35% -> 37% passive ceiling)
+        self.passive_leveraged_drift_band: float = 0.01 if self.max_leveraged_total > 0 else 0.0
+        self.passive_cash_drift_band: float = 0.015       # -1.5% (strictly floored at 5.0% statutory min)
 
     def set_risk_profile(self, risk_profile: str):
         """Dynamically updates risk guardrails based on user risk profile."""
@@ -122,15 +129,22 @@ class RiskManager:
         self,
         proposed_weights: Dict[str, float],
         order_count: Optional[int] = None,
-        as_of_date: Optional[str] = None
+        as_of_date: Optional[str] = None,
+        allow_passive_drift: bool = False,
+        active_buy_tickers: Optional[set] = None,
     ) -> RiskEvaluation:
         """
         Validates proposed portfolio weights against hard limits and current risk profile.
         - `order_count`: actual number of BUY + SELL orders submitted today (capped at 5 by QDC rules).
         - `as_of_date`: strict anti-lookahead cutoff date for Historical VaR/CVaR/Volatility computation.
+        - `allow_passive_drift`: when True (existing portfolio mark-to-market evaluation), untouched
+          positions within institutional drift tolerance bands trigger soft advisory warnings rather
+          than hard violations, eliminating uneconomic micro-trims while keeping active BUYs strictly capped.
+        - `active_buy_tickers`: tickers receiving a BUY order today (always held to strict active caps).
         """
         violations = []
         warnings = []
+        active_buys = set(active_buy_tickers or set())
 
         # 1. Clean weights: filter out negligible allocations
         clean_weights = {k: max(0.0, float(v)) for k, v in proposed_weights.items() if v > 0.0001}
@@ -145,53 +159,104 @@ class RiskManager:
             )
 
         # 3. Total Capital & Cash Reserve Check
+        cash_passive_floor = max(0.05, self.min_cash_buffer - self.passive_cash_drift_band)
         if total_invested > 1.0001:
             violations.append(
                 f"Over-allocation: Total invested weight is {total_invested*100:.1f}%, exceeding 100% capital."
             )
         elif cash_pct < (self.min_cash_buffer - 0.001):
-            violations.append(
-                f"Insufficient Cash Reserve: Cash is {cash_pct*100:.1f}%, below required {self.min_cash_buffer*100:.1f}% minimum for {self.risk_profile} profile."
-            )
+            if allow_passive_drift and (len(active_buys) == 0) and cash_pct >= (cash_passive_floor - 0.001):
+                warnings.append(
+                    f"Passive Cash Drift Advisory: Cash is {cash_pct*100:.1f}% (slightly below {self.min_cash_buffer*100:.1f}% target, "
+                    f"within {cash_passive_floor*100:.1f}% institutional tolerance band; micro-trim skipped to avoid uneconomic fees)."
+                )
+            else:
+                violations.append(
+                    f"Insufficient Cash Reserve: Cash is {cash_pct*100:.1f}%, below required {self.min_cash_buffer*100:.1f}% minimum for {self.risk_profile} profile."
+                )
 
-        # 4. Single Asset Concentration Cap
+        # 4. Single Asset Concentration Cap (Strict for Active BUYs; +2.0% Passive Drift Band for untouched holdings)
         for ticker, weight in clean_weights.items():
             if weight > (self.max_single_weight + 0.001):
-                violations.append(
-                    f"Single Asset Breach: {ticker} allocated {weight*100:.1f}%, exceeding {self.max_single_weight*100:.1f}% limit ({self.risk_profile})."
-                )
+                passive_ceiling = self.max_single_weight + self.passive_single_drift_band
+                if allow_passive_drift and (ticker not in active_buys) and weight <= (passive_ceiling + 0.001):
+                    warnings.append(
+                        f"Passive Drift Advisory: {ticker} drifted to {weight*100:.1f}% (above {self.max_single_weight*100:.1f}% target cap, "
+                        f"within {passive_ceiling*100:.1f}% institutional tolerance band; micro-trim skipped to preserve transaction costs)."
+                    )
+                else:
+                    violations.append(
+                        f"Single Asset Breach: {ticker} allocated {weight*100:.1f}%, exceeding {self.max_single_weight*100:.1f}% limit ({self.risk_profile})."
+                    )
 
         # 5. Leveraged and Inverse Exposure Checks
         total_leveraged = 0.0
+        any_active_lev_buy = False
         for ticker, weight in clean_weights.items():
             meta = self.meta_map.get(ticker)
             if meta and meta.is_leveraged_or_short:
                 total_leveraged += weight
+                if ticker in active_buys:
+                    any_active_lev_buy = True
                 if weight > (self.max_single_leveraged + 0.001):
-                    violations.append(
-                        f"Single Leveraged Breach: {ticker} is allocated {weight*100:.1f}%, exceeding {self.max_single_leveraged*100:.1f}% max limit."
-                    )
+                    lev_single_ceiling = self.max_single_leveraged + self.passive_leveraged_drift_band
+                    if (
+                        allow_passive_drift
+                        and self.max_single_leveraged > 0
+                        and (ticker not in active_buys)
+                        and weight <= (lev_single_ceiling + 0.001)
+                    ):
+                        warnings.append(
+                            f"Passive Leveraged Drift Advisory: {ticker} drifted to {weight*100:.1f}% "
+                            f"(within {lev_single_ceiling*100:.1f}% tolerance band)."
+                        )
+                    else:
+                        violations.append(
+                            f"Single Leveraged Breach: {ticker} is allocated {weight*100:.1f}%, exceeding {self.max_single_leveraged*100:.1f}% max limit."
+                        )
                 warnings.append(
                     f"Volatility Decay Advisory: {ticker} ({meta.leverage}x) is subject to geometric volatility drag if held across volatile trading intervals."
                 )
 
         if total_leveraged > (self.max_leveraged_total + 0.001):
-            violations.append(
-                f"Combined Leveraged Breach: Total leveraged exposure is {total_leveraged*100:.1f}%, exceeding {self.max_leveraged_total*100:.1f}% maximum allowed ({self.risk_profile})."
-            )
+            lev_tot_ceiling = self.max_leveraged_total + self.passive_leveraged_drift_band
+            if (
+                allow_passive_drift
+                and self.max_leveraged_total > 0
+                and (not any_active_lev_buy)
+                and total_leveraged <= (lev_tot_ceiling + 0.001)
+            ):
+                warnings.append(
+                    f"Passive Leveraged Drift Advisory: Total leveraged exposure drifted to {total_leveraged*100:.1f}% "
+                    f"(within {lev_tot_ceiling*100:.1f}% tolerance band)."
+                )
+            else:
+                violations.append(
+                    f"Combined Leveraged Breach: Total leveraged exposure is {total_leveraged*100:.1f}%, exceeding {self.max_leveraged_total*100:.1f}% maximum allowed ({self.risk_profile})."
+                )
 
-        # 6. Thematic Concentration Cap
+        # 6. Thematic Concentration Cap (Strict for Active BUYs; +2.0% Passive Drift Band for untouched themes)
         theme_allocations: Dict[str, float] = {}
+        themes_with_active_buy: set = set()
         for ticker, weight in clean_weights.items():
             meta = self.meta_map.get(ticker)
             theme = meta.theme if meta else "Other"
             theme_allocations[theme] = theme_allocations.get(theme, 0.0) + weight
+            if ticker in active_buys:
+                themes_with_active_buy.add(theme)
 
         for theme, weight in theme_allocations.items():
             if weight > (self.max_theme_weight + 0.001):
-                violations.append(
-                    f"Theme Concentration Breach: Theme '{theme}' has {weight*100:.1f}%, exceeding {self.max_theme_weight*100:.1f}% limit ({self.risk_profile})."
-                )
+                theme_ceiling = self.max_theme_weight + self.passive_theme_drift_band
+                if allow_passive_drift and (theme not in themes_with_active_buy) and weight <= (theme_ceiling + 0.001):
+                    warnings.append(
+                        f"Passive Theme Drift Advisory: Theme '{theme}' drifted to {weight*100:.1f}% "
+                        f"(within {theme_ceiling*100:.1f}% institutional tolerance band; micro-trim skipped)."
+                    )
+                else:
+                    violations.append(
+                        f"Theme Concentration Breach: Theme '{theme}' has {weight*100:.1f}%, exceeding {self.max_theme_weight*100:.1f}% limit ({self.risk_profile})."
+                    )
 
         # 6b. Ex-Dividend Risk Advisory for Distributing (DIST) ETFs (QDC FAQ Q11)
         for ticker, weight in clean_weights.items():
@@ -215,18 +280,20 @@ class RiskManager:
         # 7. Quantitative Tail Risk (Volatility, Historical VaR & CVaR — strictly <= as_of_date)
         port_vol, var_95, cvar_95 = self.compute_portfolio_var(clean_weights, as_of_date=as_of_date)
 
-        # 7b. Hidden Correlation Advisory (False Diversification Check — strictly <= as_of_date)
+        # 7b. Hidden Correlation Advisory (Dynamic False Diversification Check — strictly <= as_of_date)
         if len(clean_weights) >= 2 and self.returns_df is not None:
+            dyn_bounds = self.compute_dynamic_corr_bounds(as_of_date=as_of_date, window=60)
+            corr_advisory_cap = dyn_bounds["hard_cap"]
             corr_df = self.get_correlation_matrix(list(clean_weights.keys()), as_of_date=as_of_date, window=60)
             if not corr_df.empty:
                 tkrs_c = list(corr_df.columns)
                 for idx_i in range(len(tkrs_c)):
                     for idx_j in range(idx_i + 1, len(tkrs_c)):
                         val_r = corr_df.iloc[idx_i, idx_j]
-                        if pd.notna(val_r) and float(val_r) > 0.80:
+                        if pd.notna(val_r) and float(val_r) > corr_advisory_cap:
                             warnings.append(
                                 f"High Correlation Advisory (False Diversification): {tkrs_c[idx_i]} & {tkrs_c[idx_j]} "
-                                f"have 60d correlation {float(val_r):.2f} (> 0.80)."
+                                f"have 60d correlation {float(val_r):.2f} (> {corr_advisory_cap:.2f} dynamic P90 cap)."
                             )
 
         # Method A: max_var_target is a HARD guardrail; max_volatility_target remains a soft advisory warning
@@ -475,6 +542,63 @@ class RiskManager:
         if len(sub) < 20:
             return pd.DataFrame()
         return sub.corr(min_periods=20)
+
+    def compute_dynamic_corr_bounds(
+        self,
+        as_of_date: Optional[str] = None,
+        window: int = 60,
+        stress_probability: float = 0.35,
+    ) -> Dict[str, float]:
+        """
+        Method C (Dynamic Soft-Penalty + Adaptive Hard Ceiling) Correlation Guardrail:
+          - Computes cross-sectional trailing `window`-day pairwise correlations across the full
+            50-ETF universe strictly <= `as_of_date`.
+          - Dynamic Hard Ceiling: `clip(P90(universe_corr_60d), 0.75, 0.85)` — adapts to market
+            correlation spikes in stress while permanently blocking false-diversification twins.
+          - Soft Penalty Floor: `0.50` — correlations above 0.50 incur a smooth diversification penalty
+            scaled by `penalty_lambda = 0.18 + 0.22 * clip(stress_probability, 0, 1)`.
+        """
+        sp = float(np.clip(stress_probability if stress_probability is not None else 0.35, 0.0, 1.0))
+        penalty_lambda = round(0.18 + 0.22 * sp, 4)
+        defaults = {
+            "soft_floor": 0.50,
+            "hard_cap": 0.75,
+            "fallback_cap": 0.85,
+            "penalty_lambda": penalty_lambda,
+            "universe_p85": 0.65,
+            "universe_p90": 0.75,
+            "universe_median": 0.25,
+        }
+        if self.returns_df is None or self.returns_df.empty:
+            return defaults
+
+        rdf = self.returns_df.loc[:as_of_date] if as_of_date else self.returns_df
+        sub = rdf.tail(window)
+        if len(sub) < 20 or sub.shape[1] < 4:
+            return defaults
+
+        cm = sub.corr(min_periods=20).values
+        iu = np.triu_indices_from(cm, k=1)
+        vals = cm[iu]
+        vals = vals[np.isfinite(vals)]
+        if len(vals) < 10:
+            return defaults
+
+        p50 = float(np.percentile(vals, 50))
+        p85 = float(np.percentile(vals, 85))
+        p90 = float(np.percentile(vals, 90))
+        hard_cap = float(np.clip(p90, 0.75, 0.85))
+        fallback_cap = float(min(0.92, hard_cap + 0.08))
+
+        return {
+            "soft_floor": 0.50,
+            "hard_cap": round(hard_cap, 3),
+            "fallback_cap": round(fallback_cap, 3),
+            "penalty_lambda": penalty_lambda,
+            "universe_p85": round(p85, 3),
+            "universe_p90": round(p90, 3),
+            "universe_median": round(p50, 3),
+        }
 
     def compute_portfolio_var(
         self,

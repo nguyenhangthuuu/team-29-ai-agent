@@ -84,7 +84,13 @@ class PortfolioLedger:
         self._load_if_exists()
 
     def reset(self):
-        """Resets ledger state and deletes persistent storage files."""
+        """
+        Resets active working ledger state to initial €10,000 cash and clears active working files,
+        while PRESERVING the immutable audit log (`logs/portfolio_ledger_audit.jsonl`) with a
+        SESSION_RESET boundary marker so past sessions are never erased.
+        """
+        prev_trades = len(self.trade_history)
+        prev_positions = list(self.positions.keys())
         self.cash = self.initial_capital
         self.positions = {}
         self.trade_history = []
@@ -94,16 +100,25 @@ class PortfolioLedger:
                 os.remove(self.ledger_path)
             except Exception:
                 pass
-        if os.path.exists(self.audit_path):
-            try:
-                os.remove(self.audit_path)
-            except Exception:
-                pass
         if os.path.exists(TRADE_HISTORY_PATH):
             try:
                 os.remove(TRADE_HISTORY_PATH)
             except Exception:
                 pass
+        # Preserve immutable audit trail: append SESSION_RESET marker instead of deleting audit_path
+        try:
+            from datetime import datetime, timezone
+            os.makedirs(os.path.dirname(self.audit_path), exist_ok=True)
+            with open(self.audit_path, "a", encoding="utf-8") as f:
+                f.write(json.dumps({
+                    "event_type": "SESSION_RESET",
+                    "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+                    "closed_trade_count": prev_trades,
+                    "closed_tickers": prev_positions,
+                    "reset_capital_eur": self.initial_capital,
+                }) + "\n")
+        except Exception:
+            pass
 
     def _load_if_exists(self):
         """Loads historical snapshots and trades from disk if available."""

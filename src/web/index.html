@@ -3,10 +3,10 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Belfius ReBel | Smart ETF Investing</title>
+  <title>Belfius ReBel | QDC Multi-Agent Cockpit</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
   <script>
@@ -14,10 +14,12 @@
       theme: {
         extend: {
           colors: {
-            belfius: { DEFAULT: '#B40036', hover: '#94002C', light: '#FFF1F4' },
+            belfius: { DEFAULT: '#B40036', hover: '#98002D', subtle: '#230812' },
+            rebel: { lilac: '#E9D5FF', muted: '#C084FC' },
+            dark: { bg: '#080A0F', card: '#0E121B', hover: '#141926', border: '#1B2333', muted: '#8B9BB4' }
           },
           fontFamily: {
-            sans: ['Inter', '-apple-system', 'BlinkMacSystemFont', 'sans-serif'],
+            sans: ['"DM Sans"', '-apple-system', 'sans-serif'],
             mono: ['"JetBrains Mono"', 'monospace'],
           }
         }
@@ -25,451 +27,462 @@
     }
   </script>
   <style>
-    body { background: #F8FAFC; color: #0F172A; font-family: 'Inter', sans-serif; }
-    .tnum { font-variant-numeric: tabular-nums; }
+    body { background: #080A0F; color: #F8FAFC; font-family: 'DM Sans', sans-serif; }
+    .tnum { font-family: 'JetBrains Mono', monospace; font-variant-numeric: tabular-nums; }
     details summary::-webkit-details-marker { display: none; }
-    details[open] .chevron { transform: rotate(180deg); }
+    details[open] .chev { transform: rotate(180deg); }
+    ::-webkit-scrollbar { width: 5px; height: 5px; }
+    ::-webkit-scrollbar-track { background: #080A0F; }
+    ::-webkit-scrollbar-thumb { background: #1B2333; border-radius: 3px; }
   </style>
 </head>
-<body class="min-h-screen flex flex-col antialiased">
+<body class="min-h-screen flex flex-col antialiased selection:bg-belfius selection:text-white">
 
-  <!-- TOP NAVIGATION BAR (Minimal, Novice-First) -->
-  <header class="bg-white border-b border-slate-200 sticky top-0 z-30">
-    <div class="max-w-5xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
-      <!-- Brand -->
-      <div class="flex items-center gap-2.5">
-        <div class="w-8 h-8 rounded-xl bg-belfius text-white font-bold flex items-center justify-center text-sm shadow-sm">R</div>
-        <div>
-          <div class="font-bold text-slate-900 tracking-tight leading-none">Belfius <span class="text-belfius">ReBel</span></div>
-          <div class="text-[11px] text-slate-500 mt-0.5" id="header-session-sub">Loading session...</div>
+  <!-- TOP NAVIGATION HEADER (Clean Dark Minimal + Direct Date & Refresh Controls) -->
+  <header class="bg-dark-card/95 backdrop-blur border-b border-dark-border sticky top-0 z-30">
+    <div class="max-w-6xl mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
+      <!-- Brand & QDC Schedule Pill -->
+      <div class="flex items-center gap-3">
+        <div class="flex items-center gap-2">
+          <span class="w-2.5 h-2.5 rounded-full bg-belfius"></span>
+          <span class="font-bold tracking-wide text-sm text-white">BELFIUS <span class="text-belfius">ReBel</span></span>
         </div>
+        <span class="text-dark-border">|</span>
+        <span id="qdc-schedule-badge" class="px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-slate-800 text-slate-300 border border-slate-700">Loading schedule...</span>
       </div>
 
-      <!-- 3 Clean Views -->
-      <nav class="flex items-center bg-slate-100 p-1 rounded-xl text-xs font-medium">
-        <button onclick="switchView('plan')" id="nav-plan" class="px-3.5 py-1.5 rounded-lg bg-white text-slate-900 shadow-sm transition">Today's Plan</button>
-        <button onclick="switchView('portfolio')" id="nav-portfolio" class="px-3.5 py-1.5 rounded-lg text-slate-600 hover:text-slate-900 transition">My Portfolio</button>
-        <button onclick="switchView('insights')" id="nav-insights" class="px-3.5 py-1.5 rounded-lg text-slate-600 hover:text-slate-900 transition">AI Insights</button>
+      <!-- 4 Clean Views -->
+      <nav class="flex items-center bg-dark-bg p-1 rounded-xl border border-dark-border text-xs font-medium">
+        <button onclick="switchTab('plan')" id="tab-plan" class="px-3 py-1.5 rounded-lg bg-dark-card text-white border border-dark-border shadow-sm transition">Trading Plan</button>
+        <button onclick="switchTab('portfolio')" id="tab-portfolio" class="px-3 py-1.5 rounded-lg text-dark-muted hover:text-white transition">Trade Journal</button>
+        <button onclick="switchTab('macro')" id="tab-macro" class="px-3 py-1.5 rounded-lg text-dark-muted hover:text-white transition">Macro &amp; HITL News</button>
+        <button onclick="switchTab('universe')" id="tab-universe" class="px-3 py-1.5 rounded-lg text-dark-muted hover:text-white transition">50 ETF Universe</button>
       </nav>
 
-      <!-- Demo & Session Settings Drawer Trigger -->
-      <button onclick="toggleDemoDrawer()" class="px-3 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-600 text-xs font-medium flex items-center gap-1.5 transition" title="Session date, simulation controls & legacy UI">
-        <span>⚙</span>
-        <span class="hidden sm:inline">Session</span>
-      </button>
+      <!-- Direct Header Controls: Date Selector + Refresh Prices + Settings Menu -->
+      <div class="flex items-center gap-2 text-xs">
+        <div class="flex items-center gap-1.5 bg-dark-bg border border-dark-border rounded-lg px-2.5 py-1.5 tnum">
+          <span class="text-dark-muted text-[11px] hidden sm:inline">Session:</span>
+          <select id="header-date-select" onchange="onHeaderDateChange()" class="bg-transparent text-white font-medium focus:outline-none cursor-pointer"></select>
+        </div>
+        <button onclick="refreshMarketPrices()" id="btn-refresh-prices" class="px-3 py-1.5 rounded-lg border border-sky-500/40 bg-sky-950/40 hover:bg-sky-900/50 text-sky-300 font-medium transition">
+          Refresh Prices
+        </button>
+        <div class="relative">
+          <button onclick="toggleSettingsMenu()" class="px-2.5 py-1.5 rounded-lg border border-dark-border bg-dark-bg hover:bg-dark-hover text-dark-muted hover:text-white transition" title="Settings & Legacy Backup">⚙</button>
+          <div id="settings-popover" class="hidden absolute right-0 mt-2 w-56 bg-dark-card border border-dark-border rounded-xl shadow-2xl p-2 space-y-1 z-50 text-xs">
+            <button onclick="stepNextSession()" class="w-full text-left px-3 py-2 rounded-lg hover:bg-dark-hover text-slate-200">Advance Next Session →</button>
+            <button onclick="resetPortfolio()" class="w-full text-left px-3 py-2 rounded-lg hover:bg-rose-950/60 text-rose-400">Reset Portfolio to €10,000</button>
+            <div class="border-t border-dark-border my-1"></div>
+            <a href="/legacy" class="block px-3 py-2 rounded-lg hover:bg-dark-hover text-dark-muted hover:text-white">Open Backup UI (/legacy)</a>
+          </div>
+        </div>
+      </div>
     </div>
   </header>
 
-  <!-- TOAST NOTIFICATION -->
-  <div id="toast-box" class="fixed bottom-5 right-5 z-50 hidden max-w-sm px-4 py-3 rounded-xl shadow-lg text-xs font-medium border transition"></div>
-
-  <!-- LOADING BAR -->
-  <div id="loading-bar" class="hidden bg-belfius-light border-b border-belfius/20 text-belfius text-xs py-2 px-4 text-center font-medium">
-    Updating AI plan with latest closing prices and risk checks...
+  <!-- STATUS / LOADING BAR -->
+  <div id="loading-bar" class="hidden bg-belfius-subtle border-b border-belfius/30 text-rebel-lilac text-xs py-2 px-4 text-center">
+    Synchronizing Multi-Agent System (60% Tech RF · 40% Quant Macro · Method A VaR &amp; Correlation Guard)...
   </div>
 
-  <!-- MAIN CONTENT CONTAINER (Generous whitespace, max-w-5xl) -->
-  <main class="flex-1 max-w-5xl w-full mx-auto px-4 sm:px-6 py-6 space-y-6">
+  <!-- TOAST -->
+  <div id="toast-box" class="fixed bottom-5 right-5 z-50 hidden max-w-sm px-4 py-3 rounded-xl shadow-2xl text-xs font-medium border"></div>
+
+  <!-- MAIN CONTAINER -->
+  <main class="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-6 space-y-6">
 
     <!-- ================================================================ -->
-    <!-- VIEW 1: TODAY'S PLAN (DEFAULT HOME FOR NOVICE INVESTORS) -->
+    <!-- TAB 1: TRADING PLAN (3-STEP GUIDED QDC WORKFLOW) -->
     <!-- ================================================================ -->
     <section id="view-plan" class="space-y-6">
 
-      <!-- HERO SUMMARY: ONLY 3 CLEAR NUMBERS -->
-      <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <div class="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm">
-          <div class="text-xs font-medium text-slate-500">Portfolio Value</div>
-          <div class="text-2xl font-bold text-slate-900 mt-1 tnum" id="hero-nav">--</div>
-          <div class="text-xs text-slate-500 mt-1 tnum" id="hero-cash">Cash available: --</div>
+      <!-- 4 CLEAN, NON-DUPLICATED KPI CARDS -->
+      <div class="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+        <div class="bg-dark-card border border-dark-border rounded-2xl p-4 space-y-1">
+          <div class="text-[11px] text-dark-muted uppercase tracking-wider">Portfolio Value (NAV)</div>
+          <div class="text-2xl font-semibold text-white tnum" id="kpi-nav">--</div>
+          <div class="text-xs text-dark-muted tnum" id="kpi-cash">Cash: --</div>
         </div>
 
-        <div class="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm">
-          <div class="text-xs font-medium text-slate-500">Total Return</div>
-          <div class="text-2xl font-bold text-slate-900 mt-1 tnum" id="hero-return">--</div>
-          <div class="text-xs text-slate-500 mt-1" id="hero-benchmark">vs. World Market: --</div>
+        <div class="bg-dark-card border border-dark-border rounded-2xl p-4 space-y-1">
+          <div class="text-[11px] text-dark-muted uppercase tracking-wider">Total Return</div>
+          <div class="text-2xl font-semibold tnum" id="kpi-ret">--</div>
+          <div class="text-xs text-dark-muted tnum" id="kpi-bench">MSCI World: --</div>
         </div>
 
-        <div class="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm flex flex-col justify-between">
-          <div class="text-xs font-medium text-slate-500">Risk &amp; Safety Check</div>
-          <div class="mt-1 flex items-center gap-2">
-            <span id="hero-safety-badge" class="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-semibold bg-slate-100 text-slate-600">Checking...</span>
+        <div class="bg-dark-card border border-dark-border rounded-2xl p-4 space-y-1">
+          <div class="flex items-center justify-between">
+            <span class="text-[11px] text-dark-muted uppercase tracking-wider">Risk &amp; VaR Gate</span>
+            <span id="kpi-risk-pill" class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-800 text-slate-300">--</span>
           </div>
-          <div class="text-xs text-slate-500 mt-1" id="hero-safety-sub">Daily downside cushion &amp; diversification</div>
+          <div class="text-xl font-semibold text-white tnum" id="kpi-var">-- / --</div>
+          <div class="text-xs text-dark-muted tnum" id="kpi-vol">Ex-Ante Vol: --</div>
+        </div>
+
+        <div class="bg-dark-card border border-dark-border rounded-2xl p-4 space-y-1">
+          <div class="flex items-center justify-between">
+            <span class="text-[11px] text-dark-muted uppercase tracking-wider">Diversification &amp; Stress</span>
+            <span id="kpi-regime-pill" class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-800 text-slate-300">--</span>
+          </div>
+          <div class="text-xl font-semibold text-sky-400 tnum" id="kpi-corr">Corr: -- / 0.75</div>
+          <div class="text-xs text-dark-muted tnum" id="kpi-stress">Sigmoid Stress: --%</div>
         </div>
       </div>
 
-      <!-- SIMPLE RISK COMFORT PICKER + OPTIONAL PLAIN-ENGLISH PREFERENCE -->
-      <div class="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm space-y-4">
-        <div class="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 class="text-sm font-semibold text-slate-900">Your Investing Style</h2>
-            <p class="text-xs text-slate-500">Pick how much daily movement you are comfortable with. Limits adjust automatically.</p>
-          </div>
-          <div class="flex items-center gap-1.5 bg-slate-100 p-1 rounded-xl text-xs font-medium">
-            <button onclick="selectProfile('CONSERVATIVE')" id="prof-CONSERVATIVE" class="px-3 py-1.5 rounded-lg text-slate-600 hover:text-slate-900 transition">Cautious</button>
-            <button onclick="selectProfile('MODERATE')" id="prof-MODERATE" class="px-3 py-1.5 rounded-lg bg-white text-slate-900 shadow-sm transition">Balanced</button>
-            <button onclick="selectProfile('AGGRESSIVE')" id="prof-AGGRESSIVE" class="px-3 py-1.5 rounded-lg text-slate-600 hover:text-slate-900 transition">Growth</button>
-          </div>
-        </div>
-
-        <!-- Optional Natural-Language Preference -->
-        <div class="flex flex-col sm:flex-row gap-2">
-          <input id="user-pref-input" type="text" placeholder="Optional preference (e.g. 'Avoid crypto, prefer gold and more cash')..."
-            class="flex-1 text-xs px-3.5 py-2 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:border-belfius transition">
-          <button onclick="refreshPlan()" class="px-4 py-2 rounded-xl border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-semibold transition whitespace-nowrap">
-            Update Plan
-          </button>
-        </div>
-      </div>
-
-      <!-- TODAY'S RECOMMENDED MOVES (MANDATE VIEW) -->
-      <div id="mandate-panel" class="bg-white border border-slate-200 rounded-2xl shadow-sm overflow-hidden">
-        <div class="p-5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <div class="flex items-center gap-2">
-              <h2 class="text-base font-bold text-slate-900">Today's Recommended Moves</h2>
-              <span class="px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-100 text-slate-600 tnum" id="plan-order-count">0 / 5 orders</span>
+      <!-- PORTFOLIO DASHBOARD (EQUITY CURVE + CURRENT ALLOCATION) -->
+      <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
+        <!-- NAV vs MSCI World Chart -->
+        <div class="lg:col-span-2 bg-dark-card border border-dark-border rounded-2xl p-5 space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h2 class="text-sm font-bold text-white">Actual Portfolio NAV vs. MSCI World (EUR)</h2>
+            <div class="flex items-center gap-4 text-xs tnum">
+              <span>Portfolio: <strong id="pf-chart-ret" class="text-belfius">--</strong></span>
+              <span>World: <strong id="pf-chart-world" class="text-sky-400">--</strong></span>
+              <span>Alpha: <strong id="pf-chart-alpha" class="text-emerald-400">--</strong></span>
             </div>
-            <p class="text-xs text-slate-500 mt-0.5" id="plan-subtitle">Balanced across low-correlation ETFs using closing prices from previous trading day.</p>
           </div>
-          <button onclick="openAdviseEditor()" class="text-xs font-medium text-belfius hover:underline">
-            Customize orders myself →
-          </button>
+          <div class="h-64 relative"><canvas id="equityChart"></canvas></div>
         </div>
 
-        <!-- Alert strip if any hard/soft advisory exists -->
-        <div id="plan-advisory-box" class="hidden mx-5 mt-4 p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 space-y-1"></div>
-
-        <!-- Clean Action Cards List -->
-        <div id="plan-orders-list" class="divide-y divide-slate-100">
-          <div class="p-8 text-center text-xs text-slate-400">Preparing today's investment plan...</div>
-        </div>
-
-        <!-- Single Clear Action Footer -->
-        <div class="p-5 bg-slate-50 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
-          <div class="text-xs text-slate-500">
-            Post-trade cash reserve: <strong class="text-slate-900 tnum" id="plan-post-cash">--%</strong>
-            <span class="mx-1.5 text-slate-300">•</span>
-            <span>Execution price anchored to <strong class="text-slate-700 tnum" id="plan-asof-date">--</strong> close</span>
+        <!-- Allocation Donut + Holdings Bars -->
+        <div class="bg-dark-card border border-dark-border rounded-2xl p-5 space-y-3 flex flex-col justify-between">
+          <div class="flex items-center justify-between">
+            <h2 class="text-sm font-bold text-white">Current Allocation</h2>
+            <span class="text-xs text-dark-muted tnum" id="pf-alloc-sub">--</span>
           </div>
-          <div class="flex items-center gap-2.5">
-            <button onclick="openTicketModal()" class="px-4 py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold transition">
-              Copy Belfius Ticket
-            </button>
-            <button onclick="executeCurrentPlan()" id="btn-primary-execute" class="px-5 py-2.5 rounded-xl bg-belfius hover:bg-belfius-hover text-white text-xs font-semibold shadow-sm transition">
-              Approve &amp; Execute Plan
-            </button>
-          </div>
+          <div class="h-44 relative"><canvas id="allocDonut"></canvas></div>
+          <div id="pf-positions-list" class="space-y-1.5 text-xs tnum max-h-36 overflow-y-auto pt-2 border-t border-dark-border"></div>
         </div>
       </div>
 
-      <!-- CUSTOMIZE ORDERS PANEL (ADVISE MODE — HIDDEN BY DEFAULT) -->
-      <div id="advise-panel" class="hidden bg-white border border-slate-200 rounded-2xl shadow-sm p-5 space-y-4">
-        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
-          <div>
-            <h2 class="text-base font-bold text-slate-900">Customize Today's Orders (Advise Mode)</h2>
-            <p class="text-xs text-slate-500">Pick up to 5 BUY or SELL orders. Your Risk Guardrails check every change automatically.</p>
+      <!-- PROFILE COMFORT SELECTOR + JUDGE DEEP-DIVE ACCORDION -->
+      <div class="bg-dark-card border border-dark-border rounded-2xl p-4 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div class="flex items-center gap-3 flex-wrap">
+            <span class="text-xs font-medium text-dark-muted">Risk Comfort (MiFID II):</span>
+            <div class="flex items-center bg-dark-bg p-1 rounded-xl border border-dark-border text-xs font-medium">
+              <button onclick="selectProfile('CONSERVATIVE')" id="prof-CONSERVATIVE" class="px-3 py-1 rounded-lg text-dark-muted hover:text-white transition">Cautious</button>
+              <button onclick="selectProfile('MODERATE')" id="prof-MODERATE" class="px-3 py-1 rounded-lg bg-belfius text-white transition">Balanced</button>
+              <button onclick="selectProfile('AGGRESSIVE')" id="prof-AGGRESSIVE" class="px-3 py-1 rounded-lg text-dark-muted hover:text-white transition">Growth</button>
+            </div>
+            <span class="text-xs text-dark-muted tnum" id="profile-limits-summary">--</span>
           </div>
-          <button onclick="closeAdviseEditor()" class="text-xs font-medium text-slate-600 hover:text-slate-900">
-            ← Back to AI Plan
+          <div class="text-xs text-dark-muted tnum">
+            Execution Close (T-1): <strong class="text-rebel-lilac" id="banner-asof">--</strong>
+          </div>
+        </div>
+
+        <!-- Collapsible Judge / Advanced Technical Audit Drawer -->
+        <details class="border-t border-dark-border pt-2.5 text-xs">
+          <summary class="cursor-pointer text-dark-muted hover:text-rebel-lilac flex items-center justify-between list-none">
+            <span>Inspect MAS Quantitative Audit (60/40 Blend · Inv-Vol Risk Parity · LangGraph Critique · 0% News Weight)</span>
+            <span class="chev transition-transform">▼</span>
+          </summary>
+          <div class="mt-3 grid grid-cols-2 sm:grid-cols-4 gap-2.5 tnum text-[11px]" id="judge-audit-grid"></div>
+          <div id="judge-advisories" class="hidden mt-2.5 p-3 rounded-xl bg-amber-950/40 border border-amber-600/40 text-amber-200 space-y-1"></div>
+        </details>
+      </div>
+
+      <!-- ============================================================ -->
+      <!-- STEP 1: REVIEW MAS PROPOSAL (<= 5 ORDERS) -->
+      <!-- ============================================================ -->
+      <div class="bg-dark-card border border-dark-border rounded-2xl overflow-hidden">
+        <div class="px-5 py-4 border-b border-dark-border flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2.5">
+            <span class="w-6 h-6 rounded-full bg-belfius/20 text-rebel-lilac border border-belfius/40 text-xs font-bold flex items-center justify-center">1</span>
+            <div>
+              <h2 class="text-sm font-bold text-white">Review MAS Proposal</h2>
+              <p class="text-xs text-dark-muted">Recommended SELL-then-BUY moves sized by Inverse-Volatility Risk Parity (strictly ≤ 5 orders/session).</p>
+            </div>
+          </div>
+          <span id="step1-count-badge" class="px-2.5 py-1 rounded-full text-xs font-semibold bg-dark-bg border border-dark-border text-white tnum">0 / 5 orders</span>
+        </div>
+
+        <div id="step1-orders-list" class="divide-y divide-dark-border/70">
+          <div class="p-8 text-center text-xs text-dark-muted">Loading MAS recommendation...</div>
+        </div>
+      </div>
+
+      <!-- ============================================================ -->
+      <!-- STEP 2: APPROVE OR EDIT HITL ORDERS IN-PLACE -->
+      <!-- ============================================================ -->
+      <div class="bg-dark-card border border-dark-border rounded-2xl p-5 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-3 border-b border-dark-border pb-4">
+          <div class="flex items-center gap-2.5">
+            <span class="w-6 h-6 rounded-full bg-belfius/20 text-rebel-lilac border border-belfius/40 text-xs font-bold flex items-center justify-center">2</span>
+            <div>
+              <h2 class="text-sm font-bold text-white">Approve or Adjust Orders (Human-in-the-Loop)</h2>
+              <p class="text-xs text-dark-muted">Keep the AI plan as-is, edit amounts/weights/fill prices in-place, or hold today. Both AI proposal &amp; actual trades are logged.</p>
+            </div>
+          </div>
+
+          <div class="flex items-center bg-dark-bg p-1 rounded-xl border border-dark-border text-xs font-medium">
+            <button onclick="setHitlAction('APPROVE')" id="hitl-btn-APPROVE" class="px-3 py-1.5 rounded-lg bg-emerald-600/20 text-emerald-300 border border-emerald-500/40 transition">Keep System Proposal</button>
+            <button onclick="setHitlAction('MODIFY')" id="hitl-btn-MODIFY" class="px-3 py-1.5 rounded-lg text-dark-muted hover:text-white transition">Edit Order</button>
+            <button onclick="setHitlAction('HOLD')" id="hitl-btn-HOLD" class="px-3 py-1.5 rounded-lg text-dark-muted hover:text-white transition">Hold Today (0)</button>
+          </div>
+        </div>
+
+        <!-- Interactive Editor (Visible when MODIFY is selected) -->
+        <div id="step2-editor-box" class="hidden space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div class="flex items-center gap-2">
+              <span class="text-dark-muted">Input Unit:</span>
+              <div class="flex items-center bg-dark-bg p-0.5 rounded-lg border border-dark-border text-[11px]">
+                <button onclick="setEditorUnit('EUR')" id="unit-EUR" class="px-2.5 py-1 rounded-md bg-dark-card text-white font-medium">€ Amount</button>
+                <button onclick="setEditorUnit('PCT')" id="unit-PCT" class="px-2.5 py-1 rounded-md text-dark-muted hover:text-white">% Weight</button>
+              </div>
+              <span class="text-dark-muted text-[11px] hidden sm:inline">· Leave Fill Price blank to auto-use T-1 Close (QDC Q1)</span>
+            </div>
+            <button onclick="addEditorRow()" class="px-3 py-1 rounded-lg border border-rebel-lilac/40 text-rebel-lilac hover:bg-rebel-lilac/10 text-xs font-medium">+ Add Order</button>
+          </div>
+
+          <!-- Column labels -->
+          <div class="hidden sm:grid grid-cols-12 gap-2 px-2.5 text-[10px] uppercase tracking-wider text-dark-muted">
+            <div class="col-span-2">Action</div>
+            <div class="col-span-4">ETF Ticker (50 Universe)</div>
+            <div class="col-span-3" id="editor-col-qty">Amount (€)</div>
+            <div class="col-span-2">Fill Price (€)</div>
+            <div class="col-span-1 text-center">Del</div>
+          </div>
+
+          <div id="step2-editor-rows" class="space-y-2"></div>
+
+          <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <input id="hitl-notes-input" type="text" placeholder="Optional HITL rationale note (e.g. 'Avoided DIST ex-dividend ETF / reduced risk before FOMC')..."
+              class="flex-1 min-w-[240px] text-xs px-3.5 py-2 rounded-xl border border-dark-border bg-dark-bg text-white focus:outline-none focus:border-belfius">
+            <button onclick="runLiveHitlAudit()" id="btn-audit-draft" class="px-4 py-2 rounded-xl border border-amber-500/50 bg-amber-950/40 hover:bg-amber-900/50 text-amber-300 text-xs font-semibold transition whitespace-nowrap">
+              Audit VaR &amp; MiFID II
+            </button>
+          </div>
+
+          <!-- Live Pre-Trade Audit Result Banner -->
+          <div id="step2-audit-result" class="hidden p-3.5 rounded-xl border text-xs space-y-1.5"></div>
+        </div>
+
+        <!-- Summary Line for APPROVE / HOLD modes -->
+        <div id="step2-simple-note" class="flex flex-wrap items-center justify-between gap-2 text-xs text-dark-muted">
+          <span id="step2-status-text">Ready to execute all AI proposed orders cleanly at T-1 Close.</span>
+          <input id="hitl-notes-simple" type="text" placeholder="Optional note for QDC audit log..."
+            class="w-full sm:w-80 text-xs px-3 py-1.5 rounded-lg border border-dark-border bg-dark-bg text-white focus:outline-none focus:border-belfius">
+        </div>
+      </div>
+
+      <!-- ============================================================ -->
+      <!-- STEP 3: EXPORT BELFIUS TICKET & RECORD ACTUAL PORTFOLIO -->
+      <!-- ============================================================ -->
+      <div class="bg-dark-card border border-belfius/40 rounded-2xl p-5 flex flex-wrap items-center justify-between gap-4">
+        <div class="flex items-center gap-3">
+          <span class="w-6 h-6 rounded-full bg-belfius text-white text-xs font-bold flex items-center justify-center">3</span>
+          <div>
+            <h2 class="text-sm font-bold text-white">Export Belfius Ticket &amp; Record Actual Portfolio</h2>
+            <p class="text-xs text-dark-muted" id="step3-summary">Logs AI Proposal + Final Executed Orders and recalculates NAV strictly from actually traded ETFs.</p>
+          </div>
+        </div>
+        <div class="flex items-center gap-2.5 flex-wrap">
+          <button onclick="openBelfiusTicketModal()" class="px-4 py-2.5 rounded-xl border border-dark-border bg-dark-bg hover:bg-dark-hover text-slate-200 text-xs font-semibold transition">
+            Copy Belfius Order Ticket
           </button>
-        </div>
-
-        <div class="flex flex-wrap items-center justify-between gap-2 text-xs bg-slate-50 p-3 rounded-xl border border-slate-200 tnum">
-          <div>Allocated: <strong id="advise-sum-pct">0.0%</strong> / <strong id="advise-max-pct">90.0%</strong> max</div>
-          <div>Cash Buffer: <strong id="advise-cash-pct" class="text-emerald-700">100.0%</strong></div>
-          <div id="advise-limit-msg" class="font-medium text-emerald-700">Within your safety limits</div>
-        </div>
-
-        <div id="advise-rows" class="space-y-3"></div>
-
-        <div class="flex justify-end gap-2 pt-2">
-          <button onclick="closeAdviseEditor()" class="px-4 py-2 rounded-xl border border-slate-200 text-xs font-medium text-slate-600 hover:bg-slate-50">Cancel</button>
-          <button onclick="applyAdvisePlan()" class="px-5 py-2 rounded-xl bg-belfius hover:bg-belfius-hover text-white text-xs font-semibold shadow-sm">
-            Check Safety &amp; Apply Custom Plan
+          <button onclick="saveExecutedSession()" id="btn-save-executed" class="px-5 py-2.5 rounded-xl bg-belfius hover:bg-belfius-hover text-white text-xs font-semibold shadow-lg transition">
+            Save Executed Trades &amp; Recalculate NAV
           </button>
         </div>
       </div>
     </section>
 
     <!-- ================================================================ -->
-    <!-- VIEW 2: MY PORTFOLIO -->
+    <!-- TAB 2: HITL TRADE JOURNAL & EXECUTED HISTORY -->
     <!-- ================================================================ -->
     <section id="view-portfolio" class="hidden space-y-6">
-      <!-- Equity Curve vs World Market -->
-      <div class="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm space-y-3">
-        <div class="flex flex-wrap items-center justify-between gap-2">
+      <!-- HITL Proposed vs. Executed Journal -->
+      <div class="bg-dark-card border border-dark-border rounded-2xl overflow-hidden">
+        <div class="p-5 border-b border-dark-border flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h2 class="text-sm font-bold text-slate-900">Your Portfolio vs. Global Stock Market</h2>
-            <p class="text-xs text-slate-500">Daily mark-to-market value in EUR compared with MSCI World.</p>
+            <h2 class="text-sm font-bold text-white">HITL Trade Journal (AI Proposed vs. Actually Executed)</h2>
+            <p class="text-xs text-dark-muted mt-0.5" id="pf-hitl-value-add">Portfolio NAV is replayed chronologically from your actual executed trades.</p>
           </div>
-          <div class="flex items-center gap-4 text-xs tnum">
-            <span>You: <strong id="pf-ret-you" class="text-belfius">--</strong></span>
-            <span>World: <strong id="pf-ret-world" class="text-slate-600">--</strong></span>
-          </div>
-        </div>
-        <div class="h-64 w-full relative">
-          <canvas id="equityChart"></canvas>
-        </div>
-      </div>
-
-      <!-- Current Holdings & Cash Bars -->
-      <div class="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm space-y-4">
-        <div class="flex items-center justify-between">
-          <h2 class="text-sm font-bold text-slate-900">What You Own Right Now</h2>
-          <span class="text-xs text-slate-500 tnum" id="pf-holdings-summary">--</span>
-        </div>
-        <div id="pf-holdings-bars" class="space-y-3">
-          <div class="text-xs text-slate-400">100% Cash — execute your first plan to see holdings here.</div>
-        </div>
-      </div>
-
-      <!-- HITL Proposed vs. Executed Trade Journal & Actual Valuation -->
-      <div class="bg-white border border-slate-200 rounded-2xl shadow-sm overflow-hidden">
-        <div class="p-5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 class="text-sm font-bold text-slate-900">HITL Trade Journal (AI Proposed vs. Actually Executed)</h2>
-            <p class="text-xs text-slate-500 mt-0.5" id="journal-hitl-summary">Portfolio value is automatically recalculated from the ETFs you actually traded.</p>
-          </div>
-          <button onclick="openHitlJournalModal()" class="px-3.5 py-2 rounded-xl bg-belfius hover:bg-belfius-hover text-white text-xs font-semibold shadow-sm transition">
-            + Log Actual Executed Trades
-          </button>
+          <span class="text-[11px] text-dark-muted font-mono">reports/hitl_trade_journal.csv</span>
         </div>
         <div class="overflow-x-auto">
           <table class="w-full text-left text-xs">
-            <thead class="bg-slate-50 text-slate-500 border-b border-slate-100">
+            <thead class="bg-dark-bg text-dark-muted border-b border-dark-border text-[10px] uppercase tracking-wider">
               <tr>
-                <th class="py-2.5 px-4 font-medium">Session</th>
-                <th class="py-2.5 px-4 font-medium">Decision</th>
-                <th class="py-2.5 px-4 font-medium">AI Proposed Orders</th>
-                <th class="py-2.5 px-4 font-medium">Actually Executed (HITL)</th>
-                <th class="py-2.5 px-4 font-medium">Notes</th>
+                <th class="py-3 px-4">Session</th>
+                <th class="py-3 px-4">Decision</th>
+                <th class="py-3 px-4">AI Proposed</th>
+                <th class="py-3 px-4">Actually Executed (HITL)</th>
+                <th class="py-3 px-4">Notes</th>
               </tr>
             </thead>
-            <tbody id="pf-journal-body" class="divide-y divide-slate-100">
-              <tr><td colspan="5" class="py-6 text-center text-slate-400">No HITL journal entries logged yet.</td></tr>
+            <tbody id="pf-journal-body" class="divide-y divide-dark-border/60">
+              <tr><td colspan="5" class="py-6 text-center text-dark-muted">No sessions logged yet. Save a session in Step 3 to populate the journal.</td></tr>
             </tbody>
           </table>
         </div>
       </div>
 
-      <!-- Recent Trade History -->
-      <div class="bg-white border border-slate-200 rounded-2xl shadow-sm overflow-hidden">
-        <div class="p-5 border-b border-slate-100">
-          <h2 class="text-sm font-bold text-slate-900">Executed Trade History</h2>
+      <!-- Executed Trade Blotter -->
+      <div class="bg-dark-card border border-dark-border rounded-2xl overflow-hidden">
+        <div class="p-5 border-b border-dark-border">
+          <h2 class="text-sm font-bold text-white">Executed Trade History</h2>
         </div>
         <div class="overflow-x-auto">
           <table class="w-full text-left text-xs">
-            <thead class="bg-slate-50 text-slate-500 border-b border-slate-100">
+            <thead class="bg-dark-bg text-dark-muted border-b border-dark-border text-[10px] uppercase tracking-wider">
               <tr>
-                <th class="py-2.5 px-4 font-medium">Date</th>
-                <th class="py-2.5 px-4 font-medium">Action</th>
-                <th class="py-2.5 px-4 font-medium">ETF</th>
-                <th class="py-2.5 px-4 font-medium tnum">Price (€)</th>
-                <th class="py-2.5 px-4 font-medium tnum">Units</th>
-                <th class="py-2.5 px-4 font-medium tnum">Total (€)</th>
+                <th class="py-3 px-4">Date</th>
+                <th class="py-3 px-4">Action</th>
+                <th class="py-3 px-4">ETF</th>
+                <th class="py-3 px-4 tnum">Exec Price (€)</th>
+                <th class="py-3 px-4 tnum">Shares</th>
+                <th class="py-3 px-4 tnum">Total (€)</th>
               </tr>
             </thead>
-            <tbody id="pf-history-body" class="divide-y divide-slate-100"></tbody>
+            <tbody id="pf-trades-body" class="divide-y divide-dark-border/60"></tbody>
           </table>
         </div>
       </div>
     </section>
 
     <!-- ================================================================ -->
-    <!-- VIEW 3: AI INSIGHTS (PROGRESSIVE DISCLOSURE FOR CURIOUS USERS & JUDGES) -->
+    <!-- TAB 3: MACRO & HITL NEWS (40% QUANT HARD DATA vs. 0% HITL NEWS) -->
     <!-- ================================================================ -->
-    <section id="view-insights" class="hidden space-y-4">
-      <div class="text-xs text-slate-500">
-        Expand any section below to inspect the quantitative macro engine, archived central bank PDFs, or full risk &amp; correlation audit.
+    <section id="view-macro" class="hidden space-y-6">
+      <!-- Quantitative Macro (40% Optimizer Weight) -->
+      <div class="bg-dark-card border border-cyan-500/30 rounded-2xl p-5 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-dark-border pb-3">
+          <div class="flex items-center gap-2">
+            <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-cyan-950 text-cyan-300 border border-cyan-700/60">40% Optimizer Weight</span>
+            <h2 class="text-sm font-bold text-white">Quantitative Macro Indicator Agent (ECB SDMX + FRED/ALFRED + Sigmoid Stress)</h2>
+          </div>
+          <span class="text-xs text-dark-muted tnum" id="mac-mmsr-tag">ECB MMSR OIS (+21d lag)</span>
+        </div>
+
+        <!-- Sigmoid Stress Gauge -->
+        <div class="bg-dark-bg border border-dark-border rounded-xl p-4 flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <div class="text-xs text-dark-muted">Continuous Sigmoid Stress Probability (VIX/EMA3 + US HY OAS)</div>
+            <div class="text-base font-bold text-white mt-0.5" id="mac-regime-title">--</div>
+          </div>
+          <div class="w-64 space-y-1">
+            <div class="flex justify-between text-[11px] tnum text-dark-muted">
+              <span>Calm (0%)</span>
+              <strong id="mac-stress-val" class="text-white">--%</strong>
+              <span>Risk-Off (≥65%)</span>
+            </div>
+            <div class="w-full h-2 bg-slate-800 rounded-full overflow-hidden">
+              <div id="mac-stress-bar" class="h-full bg-emerald-400 transition-all" style="width: 0%"></div>
+            </div>
+          </div>
+        </div>
+
+        <div id="mac-rates-grid" class="grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-xs tnum"></div>
+
+        <div>
+          <div class="text-[11px] text-dark-muted uppercase tracking-wider mb-2">10 Smooth Asset-Class Macro Tilts</div>
+          <div id="mac-tilts-pills" class="flex flex-wrap gap-1.5 text-xs tnum"></div>
+        </div>
       </div>
 
-      <!-- Accordion 1: Market Weather (40% Quantitative Macro) -->
-      <details open class="bg-white border border-slate-200 rounded-2xl shadow-sm group">
-        <summary class="p-5 cursor-pointer flex items-center justify-between list-none">
-          <div>
-            <div class="flex items-center gap-2">
-              <span class="font-bold text-sm text-slate-900">1. Market Weather &amp; Macro Indicators</span>
-              <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-sky-50 text-sky-700 border border-sky-200">40% Model Weight</span>
-            </div>
-            <p class="text-xs text-slate-500 mt-0.5">100% hard data from ECB &amp; US Federal Reserve (FRED/ALFRED) — smooth Sigmoid stress gauge.</p>
+      <!-- Qualitative Central Bank PDFs & Alerts (0% Optimizer Weight) -->
+      <div class="bg-dark-card border border-amber-500/30 rounded-2xl p-5 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-dark-border pb-3">
+          <div class="flex items-center gap-2">
+            <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-950 text-amber-300 border border-amber-700/60">0% Optimizer Weight · HITL Only</span>
+            <h2 class="text-sm font-bold text-white">Archived Official Fed &amp; ECB PDF Summaries &amp; Divergence Alerts</h2>
           </div>
-          <span class="chevron text-slate-400 transition-transform">▼</span>
-        </summary>
-        <div class="px-5 pb-5 space-y-4 border-t border-slate-100 pt-4">
-          <div class="flex flex-wrap items-center justify-between gap-3 bg-slate-50 p-3.5 rounded-xl border border-slate-200">
-            <div>
-              <div class="text-xs text-slate-500">Current Market Mood (Sigmoid Stress Gauge)</div>
-              <div class="text-sm font-bold text-slate-900 mt-0.5" id="ins-mood-label">--</div>
-            </div>
-            <div class="w-48">
-              <div class="flex justify-between text-[11px] text-slate-500 tnum mb-1">
-                <span>Calm</span>
-                <strong id="ins-stress-pct">--%</strong>
-                <span>Stressed</span>
-              </div>
-              <div class="w-full h-2 bg-slate-200 rounded-full overflow-hidden">
-                <div id="ins-stress-bar" class="h-full bg-emerald-500 transition-all" style="width: 0%"></div>
-              </div>
-            </div>
-          </div>
+          <span class="text-xs text-dark-muted">Zero news contamination in portfolio weights</span>
+        </div>
+        <div id="mac-pdfs-grid" class="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs"></div>
+        <div id="mac-alerts-box" class="hidden p-3 rounded-xl bg-amber-950/40 border border-amber-600/40 text-amber-200 text-xs space-y-1"></div>
+      </div>
 
-          <div id="ins-rates-grid" class="grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-xs tnum"></div>
-
+      <!-- 5-Day Headlines Stream -->
+      <div class="bg-dark-card border border-dark-border rounded-2xl overflow-hidden">
+        <div class="p-5 border-b border-dark-border flex flex-wrap items-center justify-between gap-2">
           <div>
-            <div class="text-[11px] font-semibold text-slate-500 uppercase tracking-wide mb-2">10 Sector Macro Tilts (Smooth Sigmoid Blended)</div>
-            <div id="ins-tilts-pills" class="flex flex-wrap gap-1.5 text-xs tnum"></div>
+            <h2 class="text-sm font-bold text-white">5-Day Financial News Stream (HITL Awareness)</h2>
+            <p class="text-xs text-dark-muted">Click publisher badges to verify source reporting. Strictly bounded ≤ T-1.</p>
+          </div>
+          <span class="text-xs text-dark-muted tnum" id="news-window-meta">0 articles</span>
+        </div>
+        <div class="overflow-x-auto max-h-96">
+          <table class="w-full text-left text-xs">
+            <thead class="bg-dark-bg text-dark-muted sticky top-0 border-b border-dark-border text-[10px] uppercase tracking-wider">
+              <tr>
+                <th class="py-2.5 px-4">Published</th>
+                <th class="py-2.5 px-4">Theme</th>
+                <th class="py-2.5 px-4">Headline</th>
+                <th class="py-2.5 px-4">Source</th>
+              </tr>
+            </thead>
+            <tbody id="news-table-body" class="divide-y divide-dark-border/60"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================================================================ -->
+    <!-- TAB 4: 50 ETF UNIVERSE EXPLORER -->
+    <!-- ================================================================ -->
+    <section id="view-universe" class="hidden space-y-4">
+      <div class="bg-dark-card border border-dark-border rounded-2xl overflow-hidden">
+        <div class="p-5 border-b border-dark-border flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 class="text-sm font-bold text-white">50 EUR UCITS ETF Universe Registry</h2>
+            <p class="text-xs text-dark-muted">Search &amp; filter by theme. Metrics computed strictly up to Day T-1 Close.</p>
+          </div>
+          <div class="flex items-center gap-2 text-xs">
+            <input id="uni-search" oninput="renderUniverseTable()" type="text" placeholder="Search ticker or name..."
+              class="px-3 py-1.5 rounded-lg border border-dark-border bg-dark-bg text-white focus:outline-none focus:border-belfius w-52">
+            <select id="uni-theme-filter" onchange="renderUniverseTable()" class="px-3 py-1.5 rounded-lg border border-dark-border bg-dark-bg text-white focus:outline-none">
+              <option value="ALL">All Themes</option>
+            </select>
           </div>
         </div>
-      </details>
-
-      <!-- Accordion 2: Central Bank Briefs (0% Weight — HITL Awareness Only) -->
-      <details class="bg-white border border-slate-200 rounded-2xl shadow-sm group">
-        <summary class="p-5 cursor-pointer flex items-center justify-between list-none">
-          <div>
-            <div class="flex items-center gap-2">
-              <span class="font-bold text-sm text-slate-900">2. Official Fed &amp; ECB Report Summaries</span>
-              <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-50 text-amber-800 border border-amber-200">0% Auto-Weight · Human Awareness Only</span>
-            </div>
-            <p class="text-xs text-slate-500 mt-0.5">Archived official PDF executive summaries &amp; divergence alerts — isolated so news noise never distorts weights.</p>
-          </div>
-          <span class="chevron text-slate-400 transition-transform">▼</span>
-        </summary>
-        <div class="px-5 pb-5 space-y-3 border-t border-slate-100 pt-4">
-          <div id="ins-cb-pdfs" class="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs"></div>
-          <div id="ins-cb-alerts" class="hidden p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 space-y-1"></div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-left text-xs">
+            <thead class="bg-dark-bg text-dark-muted border-b border-dark-border text-[10px] uppercase tracking-wider">
+              <tr>
+                <th class="py-3 px-4">Ticker</th>
+                <th class="py-3 px-4">Fund Name</th>
+                <th class="py-3 px-4">Theme</th>
+                <th class="py-3 px-4">30D Price Trend</th>
+                <th class="py-3 px-4 tnum">CAGR</th>
+                <th class="py-3 px-4 tnum">Ann. Vol</th>
+                <th class="py-3 px-4 tnum">Max DD</th>
+                <th class="py-3 px-4 tnum">Sharpe</th>
+                <th class="py-3 px-4 tnum">6M Mom</th>
+              </tr>
+            </thead>
+            <tbody id="uni-table-body" class="divide-y divide-dark-border/60"></tbody>
+          </table>
         </div>
-      </details>
-
-      <!-- Accordion 3: Technical Risk Audit & 50-ETF Explorer -->
-      <details class="bg-white border border-slate-200 rounded-2xl shadow-sm group">
-        <summary class="p-5 cursor-pointer flex items-center justify-between list-none">
-          <div>
-            <div class="flex items-center gap-2">
-              <span class="font-bold text-sm text-slate-900">3. Quantitative Risk Audit &amp; 50-ETF Explorer</span>
-              <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">Method A Hard VaR · Corr ≤ 0.75</span>
-            </div>
-            <p class="text-xs text-slate-500 mt-0.5">Exact 1D 95% Historical VaR, Ex-Ante Volatility, 60d Max Correlation, LangGraph Critique loops, and all 50 ETFs.</p>
-          </div>
-          <span class="chevron text-slate-400 transition-transform">▼</span>
-        </summary>
-        <div class="px-5 pb-5 space-y-4 border-t border-slate-100 pt-4">
-          <div id="ins-risk-grid" class="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs tnum"></div>
-          <div class="pt-2 space-y-2">
-            <div class="flex flex-wrap items-center justify-between gap-2">
-              <span class="text-xs font-semibold text-slate-700">50 UCITS ETF Universe</span>
-              <input id="etf-search-input" oninput="filterUniverseTable()" type="text" placeholder="Search ticker or name..."
-                class="text-xs px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:border-belfius w-56">
-            </div>
-            <div class="overflow-x-auto max-h-72 border border-slate-200 rounded-xl">
-              <table class="w-full text-left text-xs">
-                <thead class="bg-slate-50 text-slate-500 sticky top-0 border-b border-slate-200">
-                  <tr>
-                    <th class="py-2 px-3 font-medium">Ticker</th>
-                    <th class="py-2 px-3 font-medium">Theme</th>
-                    <th class="py-2 px-3 font-medium tnum">CAGR</th>
-                    <th class="py-2 px-3 font-medium tnum">Volatility</th>
-                    <th class="py-2 px-3 font-medium tnum">Sharpe</th>
-                    <th class="py-2 px-3 font-medium tnum">6M Mom</th>
-                  </tr>
-                </thead>
-                <tbody id="ins-universe-body" class="divide-y divide-slate-100"></tbody>
-              </table>
-            </div>
-          </div>
-        </div>
-      </details>
+      </div>
     </section>
   </main>
 
-  <!-- SESSION & DEMO CONTROLS SLIDE-OVER DRAWER (Hidden from novice flow) -->
-  <div id="demo-drawer-backdrop" onclick="toggleDemoDrawer()" class="fixed inset-0 bg-slate-900/30 backdrop-blur-[1px] z-40 hidden"></div>
-  <aside id="demo-drawer" class="fixed top-0 right-0 h-full w-80 max-w-full bg-white border-l border-slate-200 shadow-2xl z-50 transform translate-x-full transition-transform duration-200 flex flex-col">
-    <div class="p-4 border-b border-slate-200 flex items-center justify-between">
-      <div class="font-bold text-sm text-slate-900">Session &amp; Demo Controls</div>
-      <button onclick="toggleDemoDrawer()" class="text-slate-400 hover:text-slate-700 text-lg leading-none">&times;</button>
-    </div>
-    <div class="p-4 space-y-4 text-xs flex-1 overflow-y-auto">
-      <div class="space-y-1.5">
-        <label class="font-medium text-slate-700">Operating Mode</label>
-        <select id="ctrl-sim-mode" onchange="onModeChange()" class="w-full px-3 py-2 rounded-lg border border-slate-200 bg-slate-50">
-          <option value="PRACTICE_LIVE">Competition Live Execution</option>
-          <option value="SIMULATION">Historical Simulation</option>
-        </select>
-      </div>
-      <div class="space-y-1.5">
-        <label class="font-medium text-slate-700">Trading Session Date (Day T)</label>
-        <select id="ctrl-date" onchange="onDateChange()" class="w-full px-3 py-2 rounded-lg border border-slate-200 bg-slate-50 tnum"></select>
-      </div>
-      <div class="grid grid-cols-2 gap-2 pt-1">
-        <button onclick="refreshPricesData()" class="px-3 py-2 rounded-lg border border-slate-200 hover:bg-slate-50 font-medium text-slate-700">Refresh Prices</button>
-        <button onclick="advanceNextDay()" class="px-3 py-2 rounded-lg border border-slate-200 hover:bg-slate-50 font-medium text-slate-700">Next Session →</button>
-      </div>
-      <div class="border-t border-slate-100 pt-4 space-y-2">
-        <div class="text-[11px] font-semibold text-slate-500 uppercase">Danger Zone</div>
-        <button onclick="resetPortfolio()" class="w-full px-3 py-2 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 font-semibold">Reset Portfolio to €10,000</button>
-      </div>
-      <div class="border-t border-slate-100 pt-4 space-y-2">
-        <div class="text-[11px] font-semibold text-slate-500 uppercase">Backup View</div>
-        <a href="/legacy" class="block text-center w-full px-3 py-2 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-600 font-medium">Open Legacy Dark Terminal (/legacy)</a>
-      </div>
-    </div>
-  </aside>
-
-  <!-- BELFIUS ORDER TICKET MODAL -->
-  <div id="ticket-modal" class="fixed inset-0 bg-slate-900/40 backdrop-blur-[1px] z-50 hidden flex items-center justify-center p-4">
-    <div class="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-2xl w-full overflow-hidden">
-      <div class="p-4 border-b border-slate-100 flex items-center justify-between">
+  <!-- BELFIUS QDC ORDER TICKET MODAL -->
+  <div id="ticket-modal" class="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 hidden flex items-center justify-center p-4">
+    <div class="bg-dark-card border border-dark-border rounded-2xl shadow-2xl max-w-2xl w-full overflow-hidden">
+      <div class="p-4 border-b border-dark-border flex items-center justify-between">
         <div>
-          <h3 class="font-bold text-sm text-slate-900">Belfius QDC Order Ticket</h3>
-          <p class="text-[11px] text-slate-500" id="ticket-sub">Ready to copy into the official Belfius ReBel submission form</p>
+          <h3 class="font-bold text-sm text-white">Belfius QDC Order Submission Ticket</h3>
+          <p class="text-[11px] text-dark-muted">Generated from your Step 2 final orders (ready to paste into Belfius form).</p>
         </div>
-        <button onclick="closeTicketModal()" class="text-slate-400 hover:text-slate-700 text-xl leading-none">&times;</button>
+        <button onclick="closeBelfiusTicketModal()" class="text-dark-muted hover:text-white text-xl leading-none">&times;</button>
       </div>
       <div class="p-4 max-h-96 overflow-y-auto">
-        <pre id="ticket-text" class="text-[11px] font-mono bg-slate-50 border border-slate-200 rounded-xl p-3.5 whitespace-pre-wrap text-slate-800"></pre>
+        <pre id="ticket-text" class="text-[11px] font-mono bg-dark-bg border border-dark-border rounded-xl p-4 whitespace-pre-wrap text-slate-200"></pre>
       </div>
-      <div class="p-4 bg-slate-50 border-t border-slate-100 flex justify-end gap-2">
-        <button onclick="closeTicketModal()" class="px-4 py-2 rounded-xl border border-slate-200 bg-white text-xs font-medium text-slate-700">Close</button>
-        <button onclick="copyTicketText()" class="px-4 py-2 rounded-xl bg-belfius hover:bg-belfius-hover text-white text-xs font-semibold">Copy to Clipboard</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- HITL ACTUAL EXECUTED TRADES MODAL -->
-  <div id="hitl-modal" class="fixed inset-0 bg-slate-900/40 backdrop-blur-[1px] z-50 hidden flex items-center justify-center p-4">
-    <div class="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-2xl w-full overflow-hidden">
-      <div class="p-4 border-b border-slate-100 flex items-center justify-between">
-        <div>
-          <h3 class="font-bold text-sm text-slate-900">Log Actual Executed Trades (HITL Adjustment)</h3>
-          <p class="text-[11px] text-slate-500">Edit what you actually traded on Belfius. AI proposals remain logged alongside for full auditability.</p>
-        </div>
-        <button onclick="closeHitlJournalModal()" class="text-slate-400 hover:text-slate-700 text-xl leading-none">&times;</button>
-      </div>
-      <div class="p-4 space-y-3 max-h-[70vh] overflow-y-auto text-xs">
-        <div class="bg-slate-50 border border-slate-200 rounded-xl p-3">
-          <div class="text-[11px] font-semibold text-slate-500 mb-1">AI Proposed for Session <span id="hitl-modal-date" class="font-mono text-slate-800">--</span>:</div>
-          <div id="hitl-modal-proposed" class="text-[11px] text-slate-700 font-mono"></div>
-        </div>
-        <div class="flex items-center justify-between">
-          <span class="font-semibold text-slate-800">Actual Executed Orders (Max 5)</span>
-          <button onclick="addHitlOrderRow()" class="text-xs font-semibold text-belfius hover:underline">+ Add Order</button>
-        </div>
-        <div id="hitl-modal-rows" class="space-y-2"></div>
-        <div class="space-y-1">
-          <label class="font-medium text-slate-700">HITL Rationale Note (for QDC Audit Log)</label>
-          <input id="hitl-modal-notes" type="text" placeholder="e.g. Replaced leveraged ETF with Gold due to upcoming FOMC..."
-            class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:border-belfius">
-        </div>
-      </div>
-      <div class="p-4 bg-slate-50 border-t border-slate-100 flex justify-end gap-2">
-        <button onclick="closeHitlJournalModal()" class="px-4 py-2 rounded-xl border border-slate-200 bg-white text-xs font-medium text-slate-700">Cancel</button>
-        <button onclick="submitHitlJournal()" class="px-4 py-2 rounded-xl bg-belfius hover:bg-belfius-hover text-white text-xs font-semibold">Save Executed Trades &amp; Recalculate NAV</button>
+      <div class="p-4 bg-dark-bg border-t border-dark-border flex justify-end gap-2">
+        <button onclick="closeBelfiusTicketModal()" class="px-4 py-2 rounded-xl border border-dark-border text-xs text-dark-muted hover:text-white">Close</button>
+        <button onclick="copyTicketClipboard()" class="px-4 py-2 rounded-xl bg-belfius hover:bg-belfius-hover text-white text-xs font-semibold">Copy to Clipboard</button>
       </div>
     </div>
   </div>
 
-  <script src="/static/app.js"></script>
+  <script src="/static/app.js?v=260"></script>
 </body>
 </html>

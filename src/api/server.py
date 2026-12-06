@@ -30,6 +30,8 @@ from src.pipeline.portfolio_ledger import PortfolioLedger, LedgerSnapshot
 from src.pipeline.trade_journal import (
     record_hitl_session,
     recalculate_portfolio_from_journal,
+    close_session_and_start_new,
+    get_active_session_id,
 )
 from src.pipeline.headline_audit import get_headline_audit_trail
 from src.pipeline.simulation_engine import SimulationEngine
@@ -1087,6 +1089,7 @@ def run_rebalance(req: RebalanceRequest):
             "trading_date": t_date,
             "as_of_date": as_of_date,
             "risk_profile": req.risk_profile.upper(),
+            "all_etf_tickers": sorted([e.ticker for e in ETF_UNIVERSE]),
             "profile_limits": {
                 "max_single_pct": round(rm_telemetry.max_single_weight * 100, 1),
                 "max_theme_pct": round(rm_telemetry.max_theme_weight * 100, 1),
@@ -1128,7 +1131,17 @@ def run_rebalance(req: RebalanceRequest):
                 "max_var_target": round(rm_telemetry.max_var_target, 2),
                 "max_volatility_target": round(rm_telemetry.max_volatility_target, 1),
                 "max_pairwise_corr_60d": max_pairwise_corr_60d,
-                "max_corr_cap": 0.75,
+                "max_corr_cap": rm_telemetry.compute_dynamic_corr_bounds(
+                    as_of_date=as_of_date,
+                    window=60,
+                    stress_probability=float(q_macro.stress_probability) if q_macro else 0.35,
+                )["hard_cap"],
+                "corr_soft_floor": 0.50,
+                "corr_penalty_lambda": rm_telemetry.compute_dynamic_corr_bounds(
+                    as_of_date=as_of_date,
+                    window=60,
+                    stress_probability=float(q_macro.stress_probability) if q_macro else 0.35,
+                )["penalty_lambda"],
                 "critique_iterations": critique_iterations,
                 "max_critique_iterations": 3,
                 "sizing_method": "Inverse-Volatility Risk Parity + Method A Hard VaR",
@@ -1392,22 +1405,75 @@ def execute_orders(req: ExecuteRequest):
     }
 
 
+class ResetPortfolioRequest(BaseModel):
+    trading_date: Optional[str] = None
+    reason: Optional[str] = None
+
+
 @app.post("/api/reset")
-def reset_portfolio():
-    """Resets portfolio to clean initial state (€10,000 cash)."""
-    telemetry = sim_engine.init_session(
-        start_date=sim_engine.start_date,
-        mode=sim_engine.mode,
-        risk_profile=sim_engine.risk_profile
+def reset_portfolio(req: Optional[ResetPortfolioRequest] = None):
+    """
+    Closes the current portfolio session immutably (preserving all prior trade logs in
+    `logs/hitl_trade_journal.jsonl`, `logs/sessions/`, `logs/portfolio_ledger_audit.jsonl`,
+    and `reports/hitl_trade_journal.csv`), starts a brand-new session ID, and resets the
+    active working portfolio & Web UI history back to clean €10,000.00 cash.
+    """
+    global _last_ai_proposed_orders, _last_risk_eval
+
+    # 1. Seal old session & open new session in immutable repo logs (never delete past trades)
+    reason = (
+        req.reason
+        if (req and req.reason)
+        else "Portfolio reset to €10,000.00 via Web UI — previous session sealed immutably."
     )
+    session_rollover = close_session_and_start_new(
+        initial_capital=10000.0,
+        reason=reason,
+    )
+
+    # 2. Reset active ledger & simulation state while keeping the user's current trading date
+    keep_date = (req.trading_date if (req and req.trading_date) else None) or sim_engine.current_trading_date
+    sim_engine.init_session(
+        start_date=keep_date,
+        mode=sim_engine.mode,
+        risk_profile=sim_engine.risk_profile,
+    )
+
+    # 3. Clear cached rebalance responses and in-memory proposal state
+    _REBALANCE_RESPONSE_CACHE.clear()
+    _last_ai_proposed_orders = []
+    _last_risk_eval = None
+
+    log_event(
+        event_type="PORTFOLIO_SESSION_RESET",
+        node_name="reset_api",
+        payload={
+            "closed_session_id": session_rollover["closed_session_id"],
+            "new_session_id": session_rollover["new_session_id"],
+            "closed_entries_count": session_rollover["closed_entries_count"],
+            "archived_jsonl_path": session_rollover["archived_jsonl_path"],
+            "archived_csv_path": session_rollover["archived_csv_path"],
+            "trading_date": sim_engine.current_trading_date,
+        },
+    )
+
     return {
         "success": True,
         "nav": 10000.0,
         "cash_balance": 10000.0,
-        "positions": {},
+        "positions": [],
         "trade_log": [],
         "cumulative_return_pct": 0.0,
-        "message": "Restored entire portfolio to initial €10,000.00 cash allocation."
+        "closed_session_id": session_rollover["closed_session_id"],
+        "new_session_id": session_rollover["new_session_id"],
+        "closed_entries_count": session_rollover["closed_entries_count"],
+        "archived_jsonl_path": session_rollover["archived_jsonl_path"],
+        "archived_csv_path": session_rollover["archived_csv_path"],
+        "current_trading_date": sim_engine.current_trading_date,
+        "message": (
+            f"Session {session_rollover['closed_session_id']} archived in repo logs. "
+            f"Started fresh {session_rollover['new_session_id']} with €10,000.00 cash."
+        ),
     }
 
 
@@ -1429,6 +1495,112 @@ def get_hitl_journal():
     """
     df = get_market_data()
     return recalculate_portfolio_from_journal(prices_df=df, sync_ledger=False)
+
+
+@app.post("/api/journal/audit")
+def audit_hitl_draft_orders(req: JournalRecordRequest):
+    """
+    Pre-trade live risk audit for Step 2 (HITL in-place editor).
+    Simulates post-trade holdings from current actual positions + draft executed orders
+    and checks all MiFID II caps, Method A Hard 1D 95% VaR, and 60d Max Correlation
+    WITHOUT modifying the journal or ledger.
+    """
+    df = get_market_data()
+    t_date, default_as_of = sim_engine.resolve_dates(req.trading_date)
+    as_of_date = req.as_of_date or default_as_of
+
+    date_slice = df.loc[:as_of_date]
+    ref_px = {
+        col: float(date_slice[col].dropna().iloc[-1])
+        for col in date_slice.columns
+        if not date_slice[col].dropna().empty
+    } if not date_slice.empty else {}
+
+    # Start from current actual positions marked to T-1 close
+    post_vals: Dict[str, float] = {}
+    for tkr, pos in _ledger.positions.items():
+        if float(pos.shares) > 1e-6:
+            px = ref_px.get(tkr, float(pos.current_price))
+            post_vals[tkr] = float(pos.shares) * px
+    avail_cash = float(_ledger.cash)
+    nav_now = max(1.0, avail_cash + sum(post_vals.values()))
+
+    draft = list(req.executed_orders[:5])
+    sells = [o for o in draft if str(o.get("action", "BUY")).upper() == "SELL"]
+    buys = [o for o in draft if str(o.get("action", "BUY")).upper() != "SELL"]
+
+    unheld_sell_violations: List[str] = []
+    for o in sells:
+        tkr = o.get("ticker", "")
+        held_v = post_vals.get(tkr, 0.0)
+        if held_v <= 1.0:
+            unheld_sell_violations.append(
+                f"Short-Selling Not Permitted: Cannot SELL '{tkr}' because it is not currently held in your portfolio."
+            )
+            continue
+        amt = float(o.get("amount_eur") or 0.0)
+        pct = float(o.get("weight_pct") or 0.0)
+        sell_v = amt if amt > 0 else (nav_now * (pct / 100.0) if pct > 0 else held_v)
+        sell_v = min(held_v, sell_v)
+        if sell_v >= held_v * 0.985:
+            sell_v = held_v
+            post_vals.pop(tkr, None)
+        else:
+            post_vals[tkr] = held_v - sell_v
+        avail_cash += sell_v
+
+    for o in buys:
+        tkr = o.get("ticker", "")
+        if not tkr:
+            continue
+        amt = float(o.get("amount_eur") or 0.0)
+        pct = float(o.get("weight_pct") or 0.0)
+        buy_v = amt if amt > 0 else (nav_now * (pct / 100.0) if pct > 0 else 0.0)
+        if buy_v <= 1.0:
+            continue
+        post_vals[tkr] = post_vals.get(tkr, 0.0) + buy_v
+        avail_cash -= buy_v
+
+    post_nav = max(1.0, avail_cash + sum(post_vals.values()))
+    post_weights = {t: round(v / post_nav, 4) for t, v in post_vals.items() if v > 1.0}
+
+    rm = RiskManager(risk_profile=req.risk_profile)
+    active_buy_tkrs = {o.get("ticker", "") for o in buys if o.get("ticker")}
+    ev = rm.evaluate_portfolio(
+        post_weights,
+        order_count=len(req.executed_orders),
+        as_of_date=as_of_date,
+        allow_passive_drift=True,
+        active_buy_tickers=active_buy_tkrs,
+    )
+    if unheld_sell_violations:
+        ev.violations.extend(unheld_sell_violations)
+        ev.is_approved = False
+    if avail_cash < -1.0:
+        ev.violations.append(f"Insufficient Cash: Draft BUY orders exceed available cash by €{abs(avail_cash):,.2f}.")
+        ev.is_approved = False
+
+    cmat = rm.get_correlation_matrix(list(post_weights.keys()), as_of_date=as_of_date, window=60)
+    max_corr = 0.0
+    if not cmat.empty and len(cmat.columns) >= 2:
+        arr = cmat.values.copy()
+        np.fill_diagonal(arr, -1.0)
+        max_corr = round(float(np.nanmax(arr)), 2)
+
+    return {
+        "is_approved": ev.is_approved,
+        "violations": ev.violations,
+        "warnings": ev.warnings,
+        "var_95_daily_pct": round(ev.var_95_daily_pct, 2),
+        "max_var_target": round(rm.max_var_target, 2),
+        "portfolio_volatility_annualized": round(ev.portfolio_volatility_annualized, 2),
+        "max_volatility_target": round(rm.max_volatility_target, 1),
+        "max_pairwise_corr_60d": max_corr,
+        "post_cash_eur": round(avail_cash, 2),
+        "post_cash_pct": round(max(0.0, (avail_cash / post_nav) * 100.0), 1),
+        "order_count": len(req.executed_orders),
+        "risk_summary": ev.risk_summary,
+    }
 
 
 @app.post("/api/journal/record")

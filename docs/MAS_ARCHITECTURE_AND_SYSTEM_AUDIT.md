@@ -3,7 +3,7 @@
 
 > **Project / Dự án:** Belfius ReBel × QuantumBlack (AI by McKinsey) — QTEM Data Challenge (QDC) Fall 2026  
 > **Team / Đội thi:** Team 29 — *No Fog Finance* | **Scope:** Track A (Quantitative Multi-Agent ETF Trading & Advisory System)  
-> **Version / Phiên bản:** Production v2.5 (Pre-Live Verified) | **Updated / Cập nhật:** 2026-12-06 *(Ready for Live Session #1: Mon 2026-12-07)*  
+> **Version / Phiên bản:** Production v2.6 (Pre-Live Verified) | **Updated / Cập nhật:** 2026-12-06 *(Ready for Live Session #1: Mon 2026-12-07)*  
 > **Language Order:** [Part I — English Version](#part-i--english-version) | [Part II — Phiên Bản Tiếng Việt](#part-ii--phiên-bản-tiếng-việt)
 
 ---
@@ -35,23 +35,23 @@ Key architectural design principles:
 1. **Strict Separation of Quantitative Optimization vs. Qualitative HITL:** Unstructured central bank PDFs and news headlines are isolated inside `news_event.py` (`optimizer_weight = 0.0`) exclusively for Human-in-the-Loop (HITL) decision support. The portfolio optimizer ingests **only 100% structured, point-in-time hard data** (`60% Technical RF + 40% Quantitative Macro Indicator`).
 2. **Zero Look-Ahead Bias Across All Layers:** Every price series, rolling 60-day volatility/correlation matrix, Historical VaR/CVaR calculation, ECB/FRED/ALFRED vintage series, ECB MMSR OIS release (`+21d` lag), and Walk-Forward Random Forest model (`<= T-6` label cutoff) is strictly causal relative to decision close `T-1`.
 3. **Closed-Loop Adversarial Risk Critique:** LangGraph enforces a bounded feedback cycle (`portfolio_manager_node <-> risk_audit_node`, `MAX_RISK_CRITIQUE_ITERS = 3`) so unapproved proposals receive structured violation feedback and self-correct before reaching the human decision-maker.
-4. **Institutional Portfolio Construction (Method A):** Combines **Inverse-Volatility Conviction Sizing (Risk Parity)**, **Smooth Sigmoid VIX/HY OAS Stress Transitions**, **60-Day Pairwise Correlation Guardrail (`<= 0.75`)**, **Anti-Whipsaw Swap Hurdle (`0.10`)**, and a **Hard 1-Day 95% Historical VaR Guardrail**.
+4. **Institutional Portfolio Construction (Method A + v2.6 Controls):** Combines **Falling-Knife Guard (`SMA50` + `63d ROC`)**, **Inverse-Volatility Conviction Sizing (Risk Parity)**, **Smooth Sigmoid VIX/HY OAS Stress Transitions**, **Method C Dynamic Soft-Penalty + P90 Correlation Guardrail (`clip(P90, 0.75, 0.85)`)**, **Institutional Passive Drift Tolerance Band (`+2%` / `>= €200`)**, **Anti-Whipsaw Swap Hurdle (`0.10`)**, and a **Hard 1-Day 95% Historical VaR Guardrail**.
 
 ```mermaid
 flowchart TD
     D["1. Data & Simulation Pipeline<br/>50 EUR ETFs (etf_prices_eur.parquet)<br/>Strict Causal Cutoff: Day T-1 Close"]
 
-    D --> T["2. Technical Analysis Agent<br/>Walk-Forward Random Forest (20 features)<br/>Zero-Lookahead Training &lt;= T-6"]
+    D --> T["2. Technical Analysis Agent<br/>Walk-Forward Random Forest (20 features)<br/>Zero-Lookahead &lt;= T-6 + Falling-Knife Guard"]
     D --> MI["3. Quantitative Macro Indicator Agent<br/>ECB EST/YC + FRED/ALFRED + MMSR OIS (+21d)<br/>Sigmoid Stress Prob (VIX/EMA3 + HY OAS)<br/>10 Asset-Class Smooth Tilts"]
     D --> NE["4. Qualitative Policy &amp; News Agent<br/>Local Fed/ECB Official PDF Archive<br/>4-Axis Redline Diff + Divergence Alerts<br/>optimizer_weight = 0.0 (HITL ONLY)"]
 
-    T -->|"Technical Score [-1, +1]<br/>Weight: 60%"| PM["5. Portfolio Manager Agent<br/>60/40 Conviction Synthesis<br/>Corr Guard &lt;= 0.75 + Inv-Vol Risk Parity<br/>Swap Hurdle = 0.10 + Max 5 Orders/Session"]
+    T -->|"Technical Score [-1, +1]<br/>Weight: 60%"| PM["5. Portfolio Manager Agent<br/>60/40 Conviction + Method C Dynamic Corr Guard<br/>Inv-Vol Risk Parity + Passive Drift Band (+2%)<br/>Swap Hurdle = 0.10 + Max 5 Orders/Session"]
     MI -->|"10 Smooth Macro Tilts<br/>Weight: 40%"| PM
 
-    PM -->|"Proposed Orders &amp; Weights"| RA["6. Risk Audit Node (RiskManager)<br/>MiFID II Caps + Water-Filling<br/>Hard 1D 95% VaR Guardrail (Method A)<br/>Soft Vol / High-Corr / Ex-Div Advisories"]
+    PM -->|"Proposed Orders &amp; Weights"| RA["6. Risk Audit Node (RiskManager)<br/>MiFID II Caps + Passive Drift Tolerance<br/>Hard 1D 95% VaR Guardrail (Method A)<br/>Soft Vol / Dynamic P90 Corr / Ex-Div Advisories"]
 
     RA -->|"REJECTED (iter &lt; 3)<br/>risk_critique_feedback"| PM
-    RA -->|"APPROVED (or max iters)"| HITL["7. Human-in-the-Loop &amp; Ledger<br/>MANDATE vs. ADVISE (Advisory Copilot)<br/>Belfius QDC Order Execution &amp; Audit Trail"]
+    RA -->|"APPROVED (or max iters)"| HITL["7. Human-in-the-Loop &amp; Journal<br/>Dark Minimal 3-Step Cockpit + CLI<br/>Session-Archived Proposed vs. Executed NAV"]
 
     NE -->|"Official PDF Summaries &amp;<br/>Divergence / Binary Event Flags"| HITL
     T --> AC["Advisory Copilot<br/>Gemini 2.5 Flash Chain + Deterministic Fallback"]
@@ -67,14 +67,14 @@ flowchart TD
 | Layer / Agent | Primary Source Files | Core Responsibility | Output Contract / Artifact |
 | :--- | :--- | :--- | :--- |
 | **Data & Universe** | `src/pipeline/etf_universe.py`<br>`src/pipeline/data_loader.py`<br>`src/pipeline/ex_dividend.py` | 50 EUR ETF metadata (ISIN, theme, leverage, ACC/DIST), Yahoo Finance FX-adjusted EUR price/return loader, QDC FAQ Q11 ex-dividend monitor. | `data/etf_prices_eur.parquet`<br>`data/etf_returns.parquet` |
-| **Technical Agent** | `src/agents/technical.py` | 20 causal price/momentum/volatility/relative-strength features, pooled `RandomForestClassifier` predicting 5-day excess return over `WORLD`, Fast Reversal Guard. | `TechnicalSignal` (`composite_score` $\in [-1, 1]$, `rf_probability`) |
+| **Technical Agent** | `src/agents/technical.py` | 20 causal price/momentum/volatility/relative-strength features, pooled `RandomForestClassifier` predicting 5-day excess return over `WORLD`, Fast Reversal Guard + **Falling-Knife Guard** (`SMA50` & `63d ROC`). | `TechnicalSignal` (`composite_score` $\in [-1, 1]$, `rf_probability`) |
 | **Quantitative Macro Agent** | `src/agents/macro_indicator.py` | 100% hard-data ECB SDMX (`EST`, `YC`, `MMSR` +21d), FRED/ALFRED point-in-time rates & credit, `yfinance` barometers, Sigmoid `stress_probability`, 10 asset-class tilts. | `MacroIndicatorBriefing` (`recommended_macro_weight = 0.40`, `stress_probability`, `theme_macro_tilts`) |
 | **Qualitative News & Policy Agent** | `src/agents/news_event.py`<br>`src/agents/macro.py` (facade) | Downloads & archives latest official Fed & ECB PDFs locally (`data/central_bank_reports/`), verbatim official Summary/Overview offline fallback, 4-axis Redline Diff, Policy-Market Divergence & Binary Event flags. | `QualitativePolicyNewsBriefing` (`optimizer_weight = 0.0`, strictly HITL) |
-| **Portfolio Manager** | `src/agents/portfolio.py` | 60/40 conviction blend (`resolve_macro_tilt` with inverse ETF sign-flip), 60d pairwise correlation filter (`<= 0.75`), Inverse-Volatility Risk Parity sizing, Case-A/B Net Transition Engine (`<= 5` orders, Swap Hurdle `0.10`, `[THEME CAP TRIM]`, `[VAR-THROTTLED BUY]`, `[VAR DE-RISK TRIM]`). | `PortfolioProposal` (explicit SELL-then-BUY orders $\le 5$, Executive Memo) |
-| **Risk Manager** | `src/agents/risk.py` | MiFID II profiles (`CONSERVATIVE`, `MODERATE`, `AGGRESSIVE`), single/theme/leveraged/cash/order limits, **Method A Hard `max_var_target` Guardrail**, water-filling + proportional VaR de-risking, 60d asset volatilities & correlation matrix, HITL `validate_user_override()`. | `RiskEvaluation` (`is_approved`, `violations`, `warnings`, `var_95_daily_pct`, `adjusted_weights`) |
+| **Portfolio Manager** | `src/agents/portfolio.py` | 60/40 conviction blend (`resolve_macro_tilt` with inverse ETF sign-flip), **Method C Dynamic Soft-Penalty + P90 Correlation Guardrail**, Inverse-Volatility Risk Parity sizing, Case-A/B Net Transition Engine (`<= 5` orders, **Passive Drift Band `+2%` / `>= €200`**, Swap Hurdle `0.10`, `[VAR-THROTTLED BUY]`, `[VAR DE-RISK TRIM]`). | `PortfolioProposal` (explicit SELL-then-BUY orders $\le 5$, Executive Memo) |
+| **Risk Manager** | `src/agents/risk.py` | MiFID II profiles (`CONSERVATIVE`, `MODERATE`, `AGGRESSIVE`), strict active BUY caps + **Passive Drift Tolerance Bands**, **Method A Hard `max_var_target` Guardrail**, dynamic `P90` correlation bounds, water-filling + proportional VaR de-risking, HITL `validate_user_override()`. | `RiskEvaluation` (`is_approved`, `violations`, `warnings`, `var_95_daily_pct`, `adjusted_weights`) |
 | **LangGraph & LLM Router** | `src/orchestration/graph.py`<br>`src/orchestration/state.py`<br>`src/orchestration/logger.py`<br>`src/pipeline/llm_router.py` | Stateful graph with bounded `portfolio_manager_node <-> risk_audit_node` adversarial critique loop (`max 3 iters`), `PROJECT_ROOT`-anchored paths, Gemini 2.5/2.0 Flash failover chain (`gemini-2.5-flash` default). | `AgentState`, `logs/qdc_audit_trail.jsonl` |
-| **Advisory Copilot & HITL** | `src/agents/advisory_copilot.py`<br>`src/agents/human_loop.py`<br>`src/pipeline/portfolio_ledger.py` | Mode Advise mini-thesis generation, human approval/override controls, mark-to-market ledger tracking. | `LedgerSnapshot`, `trade_history.json` |
-| **Automated Validation** | `tests/test_mas_validation.py` | Layer-1 deterministic contract & regression test suite (`pytest` & standalone `python3` compatible). | **17/17 unit & integration tests passing** |
+| **HITL Trade Journal & Ledger** | `src/pipeline/trade_journal.py`<br>`src/pipeline/portfolio_ledger.py`<br>`scripts/log_hitl_trade.py` | Logs both AI Proposed and Human Executed orders, recalculates exact NAV & HITL Value-Add from actually traded ETFs, seals closed sessions into `logs/sessions/` on portfolio reset. | `logs/hitl_trade_journal.jsonl`, `reports/hitl_trade_journal.csv`, `logs/sessions/` |
+| **Automated Validation** | `tests/test_mas_validation.py` | Layer-1 deterministic contract & regression test suite (`pytest` & standalone `python3` compatible). | **23/23 unit & integration tests passing** |
 
 ---
 
@@ -90,7 +90,7 @@ flowchart TD
 - **Target & Walk-Forward Discipline:** Binary outperformance vs. `WORLD` over the next 5 trading days:
   $$y_{i,t} = \mathbb{1}\left[\left(\frac{P_{i,t+5}}{P_{i,t}} - 1\right) - \left(\frac{P_{\text{WORLD},t+5}}{P_{\text{WORLD},t}} - 1\right) > 0\right]$$
   In backtesting, the Random Forest (`200` trees, `max_depth=6`, `min_samples_leaf=25`) is re-trained strictly on observations $t \le T-6$ so every 5-day forward label ends on or before $T-1$ (`Zero_Lookahead_OK = True`).
-- **Score Mapping:** $\text{composite\_score} = 2 \cdot P(y=1 \mid X_t) - 1 \in [-1, +1]$, adjusted by the Fast Reversal Tactical Guard (`-0.08` if `mom_accel_5_21 < -8%`, `+0.05` if `> +8%`).
+- **Score Mapping & Falling-Knife Guard:** $\text{composite\_score} = 2 \cdot P(y=1 \mid X_t) - 1 \in [-1, +1]$. The Fast Reversal Tactical Guard applies `-0.08` when `mom_accel_5_21 < -8%` and only grants the `+0.05` acceleration bonus in confirmed uptrends (`dist_sma50 > 0` and `roc_21d > 0`). When an ETF trades below `SMA50` with negative intermediate momentum (`roc_63d < -5%` or `roc_21d < -3% & roc_63d < 0`), the **Falling-Knife Guard** applies a smooth penalty $\min(0.28,\, 0.06 + 0.005|\text{dist\_sma50}| + 0.004|\min(0, \text{roc}_{63d})|)$, eliminating dead-cat bounce traps (`SILVER MINERS`, `PALLADIUM LVG`, `COPPER LVG`).
 
 ### 3.3. Quantitative Macro Indicator Agent (100% Hard Data, Smooth Sigmoid)
 Source: `src/agents/macro_indicator.py`.
@@ -118,16 +118,18 @@ Source: `src/agents/portfolio.py`.
 1. **Conviction Synthesis (`60% Tech / 40% Macro`):**
    $$\text{Conviction}_i = 0.60 \cdot \text{TechScore}_i + 0.40 \cdot \text{resolve\_macro\_tilt}(i)$$
    `resolve_macro_tilt()` maps Fixed Income into 3 distinct buckets (`Govt Bonds`, `High Yield Credit`, `Money Market`) and automatically **negates** the underlying macro tilt for Inverse/Short ETFs (`STOXX SHORT`, `S&P 500 SHORT`).
-2. **Correlation-Aware Top-5 Selection (Anti-False-Diversification):**
-   - Computes trailing 60-day return correlation matrix strictly `<= as_of_date`.
-   - Enforces `MAX_PAIRWISE_CORR = 0.75` (with fallback `0.88` only if fewer than 5 eligible ETFs exist) across both Case A (fresh deployment) and Case B (active rebalancing against remaining non-exited holdings), preventing correlated twins under distinct theme names from crowding into the portfolio.
+2. **Method C Dynamic Correlation-Aware Selection (Soft Penalty + Dynamic P90 Ceiling):**
+   - Computes cross-sectional trailing 60-day correlations strictly `<= as_of_date` across the full 50-ETF universe via `RiskManager.compute_dynamic_corr_bounds()`.
+   - Replaces the static `0.75` binary cliff with greedy **Diversification-Adjusted Conviction**:
+     $$\text{Score}_{\text{adj}}(i \mid S) = \text{Conviction}_i - \lambda(p_{\text{stress}}) \cdot \max\!\big(0,\; \rho_{\max}(i, S) - 0.50\big), \quad \lambda = 0.18 + 0.22 \cdot p_{\text{stress}}$$
+     paired with an adaptive hard ceiling $\rho_{\text{hard}}(t) = \text{clip}(P_{90}(t),\, 0.75,\, 0.85)$ in both Case A and Case B to permanently block false-diversification twins.
    - Caps leveraged slots (`max_lev_slots`) and theme counts upfront so no Top-5 slot is wasted on an ETF that `RiskManager` would zero out.
 3. **Inverse-Volatility Conviction Sizing (Risk Parity) + Cap-Aware Water-Filling:**
    $$\text{Score}_i = \frac{\max(0.05,\; \text{Conviction}_i + \text{shift})}{\max(0.08,\; \sigma_{60d,i})}, \qquad \text{Cap}_i = \min\!\left(c_{\max},\; \max\!\left(0.04,\; c_{\max} \cdot \min\!\left(1,\; \frac{1.50\,\sigma_{\text{target}}}{\sigma_{60d,i}}\right)\right)\right)$$
    Water-filling distributes deployable capital proportionally to $\text{Score}_i$ up to $\text{Cap}_i$, eliminating Day-1 dead cash leakage on moderate-volatility baskets while keeping standalone risk contributions balanced across high-volatility assets.
-4. **Net Portfolio Transition Engine (Case B — Strict `<= 5` Orders/Session, Zero Silent Liquidation):**
-   - **Step B0 / B0b:** Mandatory compliance sells for mandate exits, single-asset drift (`> cap + 0.1%`), theme concentration drift (`> max_theme_weight + 0.1%`, `[THEME CAP TRIM]`), and combined leveraged drift (`[LEVERAGE CAP TRIM]`).
-   - **Step B1:** Cash buffer restoration including micro-trim fallback (`[CASH BUFFER TRIM]`) whenever cash drifts below `min_cash_buffer`.
+4. **Net Portfolio Transition Engine (Case B — Strict `<= 5` Orders/Session, Zero Silent Liquidation, Institutional Passive Drift Control Band):**
+   - **Step B0 / B0b (Passive Drift Tolerance Band):** Active `BUY` orders remain strictly capped at `18%` single / `35%` theme (`MODERATE`). Untouched holdings that drift mildly from market gains (`+2.0%` single/theme band, `+1.0%` leveraged band, or trim `< MIN_RISK_TRIM_EUR = max(€200, 2% NAV)`) trigger a soft `Passive Drift Advisory` instead of uneconomic `€30–€90` micro-trims. Once a holding breaches the band (`> 20%` single or `> 37%` theme), it is trimmed cleanly back to target cap in one institutional order.
+   - **Step B1:** Cash buffer restoration with `-1.5%` passive drift tolerance (strictly floored at `5.0%` statutory minimum) so minor cash drift (`9.5%`) does not emit micro-trims.
    - **Step B2–B4:** Excess cash deployment & alpha-positive rotation pairs requiring **`SWAP_CONVICTION_HURDLE = 0.10`** (up from `0.03`), strictly enforcing `SELL` orders before `BUY` orders and `Count(SELL) + Count(BUY) <= 5`.
    - **Step B5 (Post-Trade VaR Guardrail):** Automatically throttles/drops new `BUY` orders (`[VAR-THROTTLED BUY]`) or trims highest risk-contribution incumbents (`w_i · σ_60d,i`, `[VAR DE-RISK TRIM]`) if post-trade 1D 95% VaR exceeds `max_var_target`.
 
@@ -144,7 +146,7 @@ Source: `src/agents/risk.py`.
 | Max Orders / Session (`max_daily_orders`) | 5 | **5** | 5 | Hard Violation |
 | **1-Day 95% Historical VaR (`max_var_target`)** | **1.20%** | **2.00%** | **3.50%** | **Hard Violation (Method A)** |
 | Annualized Vol Target (`max_volatility_target`) | 12.0% | **18.0%** | 28.0% | Soft Advisory Warning |
-| Pairwise 60d Correlation (`> 0.80`) | Advisory | Advisory | Advisory | Soft Advisory (Hard Filtered at `0.75` in PM) |
+| Pairwise 60d Correlation (`> Dyn P90 Cap`) | Advisory | Advisory | Advisory | Soft Penalty (`> 0.50`) + Hard Cap `clip(P90, 0.75, 0.85)` |
 
 - **Auto-Projection (`auto_rebalance_to_limits`):** Clamps single/leveraged/theme caps → performs iterative water-filling redistribution → enforces cash buffer → applies **Proportional Hard VaR De-Risking** ($k = 0.985 \cdot \text{max\_var\_target} / |\text{VaR}_{95}|$) into Cash whenever 1D 95% Historical VaR breaches the profile's limit.
 - **HITL Override Audit:** `validate_user_override(manual_weights, order_count=..., as_of_date=...)` enforces the exact same causal constraints on human overrides in `ADVISE` mode.
@@ -169,11 +171,14 @@ Source: `src/agents/risk.py`.
 | **Technical P1** | T4 | CWD-dependent relative `data/` & `logs/` paths | Anchored all paths to `PROJECT_ROOT` (`0` relative paths remaining) | `test_risk_manager_loads_returns_independent_of_cwd` |
 | **Technical P1** | T5 | Linear LangGraph without Risk critique feedback loop | Added `risk_audit_node` + conditional revision loop (`MAX_RISK_CRITIQUE_ITERS = 3`) | `test_langgraph_adversarial_critique_loop_*` |
 | **Technical P1** | T6 | `validate_user_override()` dropped `order_count` & `as_of_date` | Updated signature & forwarded both args to `evaluate_portfolio()` | `test_risk_manager_validate_user_override_*` |
-| **Technical P1** | T7 | No automated Layer-1 regression test suite | Built `tests/test_mas_validation.py` (**17 tests**) | **17/17 PASSED (exit code 0)** |
+| **Technical P1** | T7 | No automated Layer-1 regression test suite | Built `tests/test_mas_validation.py` (**23 tests**) | **23/23 PASSED (exit code 0)** |
 | **Financial #1** | F1 | Volatility-blind sizing & dead `max_var_target` parameter | **Method A:** Inverse-Volatility Conviction Sizing + Hard `max_var_target` Guardrail + Case-B `[VAR-THROTTLED BUY]` / `[VAR DE-RISK TRIM]` | 3 dedicated tests + Nov 2026 audit |
 | **Financial #2** | F2 | Binary `VIX > 22.0` cliff causing 0.40–0.57 tilt jumps & whipsaw | Continuous $C^\infty$ Sigmoid `stress_probability` (VIX/EMA3 + HY OAS) + Hysteresis (`>= 0.65`) | `test_macro_sigmoid_smooth_transition_across_vix_22` |
-| **Financial #3** | F3 | Hidden correlation ("False Diversification" across theme labels) | Point-in-time 60d correlation matrix + `MAX_PAIRWISE_CORR = 0.75` guard in Case A & Case B | `test_correlation_guardrail_prevents_false_diversification` |
+| **Financial #3** | F3 | Hidden correlation & static `0.75` cliff | **Method C:** Soft Correlation Penalty ($\rho > 0.50$, $\lambda \in [0.18, 0.40]$) + Dynamic Hard Ceiling `clip(P90, 0.75, 0.85)` | `test_correlation_guardrail_*` & `test_dynamic_method_c_*` |
 | **Financial #4** | F4 | Hyper-sensitive `SWAP_CONVICTION_HURDLE = 0.03` | Raised to **`0.10`** to eliminate noisy 3-day round-trips | `test_swap_conviction_hurdle_010_blocks_noisy_whipsaw` |
+| **Financial #5** | F5 | Uneconomic `€30–€90` `[RISK TRIM]` micro-orders on mild passive drift | **Institutional Passive Drift Band:** `+2%` single/theme, `-1.5%` cash (floor `5%`), `MIN_RISK_TRIM_EUR >= €200` (strict active BUY caps preserved) | `test_passive_drift_tolerance_band_*` |
+| **Financial #6** | F6 | Dead-cat bounce / Falling-Knife trap (`SILVER MINERS`, `PALLADIUM LVG`) | **Falling-Knife Guard:** Gate `mom_accel` bonus to `dist_sma50 > 0 & roc_21d > 0` + smooth downtrend penalty (`<= -0.28`) | `test_falling_knife_guard_*` |
+| **Governance #7** | G7 | No HITL Proposed-vs-Executed journal or session-safe reset | Built `trade_journal.py` + `scripts/log_hitl_trade.py` + immutable `logs/sessions/` archiving on €10k reset | `test_hitl_trade_journal_*` & `test_portfolio_reset_*` |
 
 ---
 
@@ -181,15 +186,17 @@ Source: `src/agents/risk.py`.
 
 Tested under exact **QDC Competition Rules** (Monday & Thursday trading schedule, 9 sessions in November 2026, max 5 orders/session, T-1 Close valuation per QDC FAQ Q1, Walk-Forward Random Forest re-trained strictly `<= T-6` before every session — **100% Zero Look-Ahead Bias**):
 
-| Metric (Nov 2 → Nov 30, 2026 — Exact QDC Q1 T-1 Close) | Pre-Upgrade Baseline | After Flaw #1 (Method A) | **Production v2.5 (All Fixes)** | Benchmark: MSCI WORLD |
+| Metric (Nov 2 → Nov 30, 2026 — Exact QDC Q1 T-1 Close) | Pre-Upgrade Baseline | Production v2.5 | **Production v2.6 (Latest)** | Benchmark: MSCI WORLD |
 | :--- | :---: | :---: | :---: | :---: |
-| **Total Return / Final NAV (€10,000 start)** | `-6.42%` (`€9,357.77`) | `-5.22%` (`€9,478.39`) | **`-0.97%` (`€9,903.10`)** (`+545 bps`) | `-0.76%` (`€9,924.05`) |
-| **Realized Annualized Volatility** | `39.90%` | `33.91%` | **`19.14%`** *(lower than MSCI World)* | `26.21%` |
-| **Maximum Drawdown** | `-16.03%` | `-13.18%` | **`-6.87%`** *(beats MSCI World)* | `-7.13%` |
-| **Worst Single-Day Shock (Nov 20)** | `-5.28%` | `-4.29%` | **`-1.32%`** *(4× tail loss reduction)* | `-3.21%` |
-| **Sharpe / Sortino Ratio** | `-1.80` / `-1.86` | `-1.73` / `-1.83` | **`-0.52` / `-0.62`** | `-0.22` / `-0.22` |
-| **Total Orders / Turnover (€)** | `33` / `€36,344` | `34` / `€26,016` | **`23` / `€14,987`** (`-58.8%` churn) | `1` / `€10,000` |
-| **Session Compliance (`Risk_Approved` / `VaR ≤ 2%` / `MaxCorr ≤ 0.75`)** | Partial drift breaches | `9/9` VaR compliant | **`9/9` (`100%`) Approved, `0` Violations, `MaxCorr ≤ 0.73`** | N/A |
+| **Total Return / Final NAV (€10,000 start)** | `-6.42%` (`€9,357.77`) | `-0.97%` (`€9,903.10`) | **`+1.07%` (`€10,107.42`)** (**`+183 bps` vs. World**) | `-0.76%` (`€9,924.05`) |
+| **Conservative Day-T Close Return** | — | — | **`+1.25%` (`€10,125.23`)** | `-0.76%` (`€9,924.05`) |
+| **Realized Annualized Volatility** | `39.90%` | `19.14%` | **`16.53%`** *(`-9.68%` lower than MSCI World)* | `26.21%` |
+| **Maximum Drawdown** | `-16.03%` | `-6.87%` | **`-5.61%`** *(beats MSCI World by `+152 bps`)* | `-7.13%` |
+| **Nov 20 Market Shock / Worst Single Day** | `-5.28%` | `-1.32%` | **`-1.02%`** *(Nov 20, >5× tail cut)* / **`-1.63%`** *(worst)* | `-3.21%` |
+| **Sharpe / Sortino Ratio** | `-1.80` / `-1.86` | `-0.52` / `-0.62` | **`+0.85` / `+0.99`** *(Positive risk-adjusted alpha)* | `-0.22` / `-0.22` |
+| **Total Orders / Turnover (€)** | `33` / `€36,344` | `23` / `€14,987` | **`12` / `€13,964`** (`-61.6%` churn, `5/9` clean `HOLD`) | `1` / `€10,000` |
+| **5-Session QDC Mirror (Nov 2 → Nov 18)** | `-6.24%` | `-3.80%` | **`-1.15%` (`€9,885.21`)** (`+84 bps` vs. World, Vol `16.52%`) | `-1.99%` (`€9,801.06`) |
+| **Session Compliance (`Risk_Approved` / `VaR ≤ 2%` / `DynCorr`)** | Partial breaches | `9/9` Approved (`VaR ≤ 1.50%`) | **`9/9` (`100%`) Approved, `0` Violations, `VaR ≤ 1.19%`, `MaxCorr ≤ 0.73`** | N/A |
 
 ---
 ---
@@ -221,23 +228,23 @@ Bốn nguyên tắc kiến trúc cốt lõi:
 1. **Tách biệt tuyệt đối Tối ưu hóa Định lượng và Định tính HITL:** Toàn bộ báo cáo PDF của Fed/ECB và luồng tin tức phi cấu trúc được cô lập trong `news_event.py` (`optimizer_weight = 0.0`), chỉ phục vụ **Human-in-the-Loop (HITL)**. Bộ tối ưu hóa danh mục chỉ tiếp nhận **100% dữ liệu cứng có cấu trúc theo thời điểm thực** (`60% Technical RF + 40% Quantitative Macro Indicator`).
 2. **Chống Look-Ahead Bias tuyệt đối trên mọi tầng:** Mọi chuỗi giá, ma trận biến động/tương quan 60 phiên, Historical VaR/CVaR, dữ liệu lãi suất/tín dụng ECB/FRED/ALFRED vintage, OIS MMSR của ECB (trễ công bố `+21` ngày lịch) và mô hình Random Forest Walk-Forward (huấn luyện trên `<= T-6`) đều tuân thủ nghiêm ngặt mốc đóng cửa `T-1`.
 3. **Vòng lặp Phản biện Rủi ro Khép kín (Adversarial Critique Loop):** LangGraph vận hành chu trình phản biện có chặn trên (`portfolio_manager_node <-> risk_audit_node`, tối đa `3` vòng) để các đề xuất bị từ chối nhận phản hồi vi phạm chi tiết và tự hiệu chỉnh trước khi trình người ra quyết định.
-4. **Xây dựng Danh mục Chuẩn Tổ chức (Phương án A):** Kết hợp **Inverse-Volatility Conviction Sizing (Risk Parity)**, **Chuyển tiếp Sigmoid mượt theo VIX/HY OAS**, **Chặn tương quan cặp 60 phiên (`<= 0.75`)**, **Ngưỡng đảo mã chống whipsaw (`0.10`)** và **Rào chắn cứng 1-Day 95% Historical VaR**.
+4. **Xây dựng Danh mục Chuẩn Tổ chức (Phương án A + Nâng cấp v2.6):** Kết hợp **Falling-Knife Guard (`SMA50` + `63d ROC`)**, **Inverse-Volatility Conviction Sizing (Risk Parity)**, **Chuyển tiếp Sigmoid mượt theo VIX/HY OAS**, **Chặn tương quan động Phương án C (Phạt mềm + Trần động `clip(P90, 0.75, 0.85)`)**, **Vùng đệm trượt giá thụ động (`+2%` / `>= €200`)**, **Ngưỡng đảo mã chống whipsaw (`0.10`)** và **Rào chắn cứng 1-Day 95% Historical VaR**.
 
 ```mermaid
 flowchart TD
     D["1. Đường ống Dữ liệu &amp; Mô phỏng<br/>50 ETF EUR (etf_prices_eur.parquet)<br/>Mốc nhân quả nghiêm ngặt: Đóng cửa Day T-1"]
 
-    D --> T["2. Technical Analysis Agent<br/>Walk-Forward Random Forest (20 đặc trưng)<br/>Huấn luyện chống nhìn trước &lt;= T-6"]
+    D --> T["2. Technical Analysis Agent<br/>Walk-Forward Random Forest (20 đặc trưng)<br/>Chống nhìn trước &lt;= T-6 + Falling-Knife Guard"]
     D --> MI["3. Quantitative Macro Indicator Agent<br/>ECB EST/YC + FRED/ALFRED + MMSR OIS (+21d)<br/>Xác suất Stress Sigmoid (VIX/EMA3 + HY OAS)<br/>10 Độ nghiêng Ngành Mượt"]
     D --> NE["4. Qualitative Policy &amp; News Agent<br/>Lưu trữ PDF chính thức Fed/ECB tại máy<br/>Redline Diff 4 trục + Cảnh báo Phân kỳ<br/>optimizer_weight = 0.0 (CHỈ HITL)"]
 
-    T -->|"Điểm Kỹ thuật [-1, +1]<br/>Trọng số: 60%"| PM["5. Portfolio Manager Agent<br/>Phối trộn Conviction 60/40<br/>Chặn Tương quan &lt;= 0.75 + Inv-Vol Risk Parity<br/>Ngưỡng đảo mã = 0.10 + Tối đa 5 lệnh/phiên"]
+    T -->|"Điểm Kỹ thuật [-1, +1]<br/>Trọng số: 60%"| PM["5. Portfolio Manager Agent<br/>Conviction 60/40 + Tương quan Động (Phương án C)<br/>Inv-Vol Risk Parity + Vùng đệm Drift (+2%)<br/>Ngưỡng đảo mã = 0.10 + Tối đa 5 lệnh/phiên"]
     MI -->|"10 Macro Tilts mượt<br/>Trọng số: 40%"| PM
 
-    PM -->|"Đề xuất Lệnh &amp; Tỷ trọng"| RA["6. Risk Audit Node (RiskManager)<br/>Trần MiFID II + Water-Filling<br/>Rào chắn Cứng VaR 95% (Phương án A)<br/>Cảnh báo mềm Vol / Tương quan / Cổ tức"]
+    PM -->|"Đề xuất Lệnh &amp; Tỷ trọng"| RA["6. Risk Audit Node (RiskManager)<br/>Trần MiFID II + Passive Drift Tolerance<br/>Rào chắn Cứng VaR 95% (Phương án A)<br/>Cảnh báo mềm Vol / Tương quan P90 / Cổ tức"]
 
     RA -->|"TỪ CHỐI (vòng &lt; 3)<br/>risk_critique_feedback"| PM
-    RA -->|"PHÊ DUYỆT (hoặc hết vòng)"| HITL["7. Human-in-the-Loop &amp; Sổ cái<br/>MANDATE vs. ADVISE (Advisory Copilot)<br/>Thực thi Lệnh QDC Belfius &amp; Audit Trail"]
+    RA -->|"PHÊ DUYỆT (hoặc hết vòng)"| HITL["7. Human-in-the-Loop &amp; Trade Journal<br/>Dark Minimal 3-Step Cockpit + CLI<br/>Lưu trữ Session Bất biến &amp; Tính lại NAV thực"]
 
     NE -->|"Tóm tắt PDF gốc &amp;<br/>Cờ Phân kỳ / Sự kiện Nhị phân"| HITL
     T --> AC["Advisory Copilot<br/>Chuỗi Gemini 2.5 Flash + Fallback Tất định"]
@@ -253,14 +260,14 @@ flowchart TD
 | Tầng / Tác tử | Tệp nguồn chính | Vai trò cốt lõi | Hợp đồng Đầu ra / Artifact |
 | :--- | :--- | :--- | :--- |
 | **Data & Universe** | `src/pipeline/etf_universe.py`<br>`src/pipeline/data_loader.py`<br>`src/pipeline/ex_dividend.py` | Metadata 50 ETF EUR (ISIN, theme, đòn bẩy, ACC/DIST), tải giá/lợi suất quy đổi EUR từ Yahoo Finance, giám sát ngày chốt cổ tức (QDC FAQ Q11). | `data/etf_prices_eur.parquet`<br>`data/etf_returns.parquet` |
-| **Technical Agent** | `src/agents/technical.py` | 20 đặc trưng kỹ thuật nhân quả, mô hình `RandomForestClassifier` gộp dự đoán xác suất vượt trội `WORLD` sau 5 phiên, Fast Reversal Guard. | `TechnicalSignal` (`composite_score` $\in [-1, 1]$, `rf_probability`) |
+| **Technical Agent** | `src/agents/technical.py` | 20 đặc trưng kỹ thuật nhân quả, mô hình `RandomForestClassifier` gộp dự đoán xác suất vượt trội `WORLD` sau 5 phiên, Fast Reversal Guard + **Falling-Knife Guard** (`SMA50` & `63d ROC`). | `TechnicalSignal` (`composite_score` $\in [-1, 1]$, `rf_probability`) |
 | **Quantitative Macro Agent** | `src/agents/macro_indicator.py` | 100% dữ liệu cứng từ ECB SDMX (`EST`, `YC`, `MMSR` +21 ngày), FRED/ALFRED point-in-time, chỉ báo thị trường `yfinance`, xác suất stress Sigmoid, 10 asset-class tilts. | `MacroIndicatorBriefing` (`recommended_macro_weight = 0.40`, `stress_probability`, `theme_macro_tilts`) |
 | **Qualitative News & Policy Agent** | `src/agents/news_event.py`<br>`src/agents/macro.py` (facade) | Tải & lưu bản PDF chính thức mới nhất của Fed & ECB về máy (`data/central_bank_reports/`), trích nguyên văn *Executive Summary / Overview* làm fallback offline, Redline Diff 4 trục, cờ Phân kỳ Chính sách – Thị trường & Sự kiện Nhị phân. | `QualitativePolicyNewsBriefing` (`optimizer_weight = 0.0`, chỉ phục vụ HITL) |
-| **Portfolio Manager** | `src/agents/portfolio.py` | Phối trộn 60/40 (`resolve_macro_tilt` đảo dấu cho ETF Inverse/Short), lọc tương quan cặp 60 phiên (`<= 0.75`), định cỡ Inverse-Volatility Risk Parity, động cơ chuyển đổi ròng Case A/B (`<= 5` lệnh, Swap Hurdle `0.10`, `[THEME CAP TRIM]`, `[VAR-THROTTLED BUY]`, `[VAR DE-RISK TRIM]`). | `PortfolioProposal` (thứ tự SELL trước BUY sau $\le 5$ lệnh, Executive Memo) |
-| **Risk Manager** | `src/agents/risk.py` | 3 hồ sơ MiFID II (`CONSERVATIVE`, `MODERATE`, `AGGRESSIVE`), kiểm soát trần đơn mã/ngành/đòn bẩy/tiền mặt/số lệnh, **Rào chắn cứng `max_var_target` (Phương án A)**, water-filling + co tỷ trọng theo VaR, hàm tính biến động & tương quan 60 phiên, `validate_user_override()`. | `RiskEvaluation` (`is_approved`, `violations`, `warnings`, `var_95_daily_pct`, `adjusted_weights`) |
+| **Portfolio Manager** | `src/agents/portfolio.py` | Phối trộn 60/40 (`resolve_macro_tilt` đảo dấu cho ETF Inverse/Short), **Tương quan động Phương án C** (phạt mềm `> 0.50` + trần `P90`), định cỡ Inverse-Volatility Risk Parity, động cơ chuyển đổi ròng Case A/B (`<= 5` lệnh, **Vùng đệm Drift `+2%` / `>= €200`**, Swap Hurdle `0.10`, `[VAR-THROTTLED BUY]`, `[VAR DE-RISK TRIM]`). | `PortfolioProposal` (thứ tự SELL trước BUY sau $\le 5$ lệnh, Executive Memo) |
+| **Risk Manager** | `src/agents/risk.py` | 3 hồ sơ MiFID II (`CONSERVATIVE`, `MODERATE`, `AGGRESSIVE`), chặn cứng Active BUY + **Vùng đệm Passive Drift**, **Rào chắn cứng `max_var_target` (Phương án A)**, ngưỡng tương quan động `P90`, water-filling + co tỷ trọng theo VaR, `validate_user_override()`. | `RiskEvaluation` (`is_approved`, `violations`, `warnings`, `var_95_daily_pct`, `adjusted_weights`) |
 | **LangGraph & LLM Router** | `src/orchestration/graph.py`<br>`src/orchestration/state.py`<br>`src/orchestration/logger.py`<br>`src/pipeline/llm_router.py` | Đồ thị có trạng thái với vòng lặp phản biện `portfolio_manager_node <-> risk_audit_node` (tối đa 3 vòng), đường dẫn neo `PROJECT_ROOT`, chuỗi dự phòng Gemini 2.5/2.0 Flash (`gemini-2.5-flash` mặc định). | `AgentState`, `logs/qdc_audit_trail.jsonl` |
-| **Advisory Copilot & HITL** | `src/agents/advisory_copilot.py`<br>`src/agents/human_loop.py`<br>`src/pipeline/portfolio_ledger.py` | Sinh luận điểm ngắn 3 câu cho chế độ `ADVISE`, phê duyệt/chỉnh sửa thủ công có kiểm duyệt rủi ro, hạch toán sổ cái mark-to-market. | `LedgerSnapshot`, `trade_history.json` |
-| **Kiểm thử Tự động** | `tests/test_mas_validation.py` | Bộ kiểm thử hợp đồng & hồi quy Layer-1 (chạy được cả bằng `pytest` lẫn `python3` độc lập). | **17/17 bài kiểm thử PASS** |
+| **HITL Trade Journal & Ledger** | `src/pipeline/trade_journal.py`<br>`src/pipeline/portfolio_ledger.py`<br>`scripts/log_hitl_trade.py` | Ghi nhận đồng thời lệnh Đề xuất & Thực khớp HITL, tính lại chính xác NAV & HITL Value-Add theo ETF đã thực giao dịch, niêm phong session cũ vào `logs/sessions/` khi reset €10,000. | `logs/hitl_trade_journal.jsonl`, `reports/hitl_trade_journal.csv`, `logs/sessions/` |
+| **Kiểm thử Tự động** | `tests/test_mas_validation.py` | Bộ kiểm thử hợp đồng & hồi quy Layer-1 (chạy được cả bằng `pytest` lẫn `python3` độc lập). | **23/23 bài kiểm thử PASS** |
 
 ---
 
@@ -276,7 +283,7 @@ flowchart TD
 - **Mục tiêu & kỷ luật Walk-Forward:** Dự đoán xác suất vượt trội `WORLD` sau 5 phiên:
   $$y_{i,t} = \mathbb{1}\left[\left(\frac{P_{i,t+5}}{P_{i,t}} - 1\right) - \left(\frac{P_{\text{WORLD},t+5}}{P_{\text{WORLD},t}} - 1\right) > 0\right]$$
   Trong backtest, Random Forest (`200` cây, `max_depth=6`, `min_samples_leaf=25`) được huấn luyện lại hoàn toàn trên các quan sát $t \le T-6$ để mọi nhãn 5 ngày kết thúc muộn nhất tại $T-1$ (`Zero_Lookahead_OK = True`).
-- **Quy đổi điểm số:** $\text{composite\_score} = 2 \cdot P(y=1 \mid X_t) - 1 \in [-1, +1]$, kèm bộ lọc đảo chiều nhanh Fast Reversal Guard (`-0.08` nếu `mom_accel_5_21 < -8%`, `+0.05` nếu `> +8%`).
+- **Quy đổi điểm số & Falling-Knife Guard:** $\text{composite\_score} = 2 \cdot P(y=1 \mid X_t) - 1 \in [-1, +1]$. Bộ lọc Fast Reversal trừ `-0.08` khi `mom_accel_5_21 < -8%` và chỉ cộng thưởng `+0.05` khi xu hướng xác nhận tăng (`dist_sma50 > 0` và `roc_21d > 0`). Khi giá dưới `SMA50` kèm động lượng trung hạn âm (`roc_63d < -5%` hoặc `roc_21d < -3% & roc_63d < 0`), **Falling-Knife Guard** trừ điểm mượt tối đa `-0.28`, loại bỏ bẫy bắt dao rơi (`SILVER MINERS`, `PALLADIUM LVG`, `COPPER LVG`).
 
 ### 3.3. Quantitative Macro Indicator Agent (100% Dữ liệu Cứng, Chuyển tiếp Sigmoid Mượt)
 Tệp nguồn: `src/agents/macro_indicator.py`.
@@ -304,16 +311,18 @@ Tệp nguồn: `src/agents/portfolio.py`.
 1. **Tổng hợp Độ tin cậy (`60% Tech / 40% Macro`):**
    $$\text{Conviction}_i = 0.60 \cdot \text{TechScore}_i + 0.40 \cdot \text{resolve\_macro\_tilt}(i)$$
    Hàm `resolve_macro_tilt()` tách riêng 3 nhánh thu nhập cố định (`Govt Bonds`, `High Yield Credit`, `Money Market`) và tự động **đảo dấu** độ nghiêng vĩ mô cho ETF bán khống (`STOXX SHORT`, `S&P 500 SHORT`).
-2. **Chọn Top 5 có Kiểm soát Tương quan (Chống Đa dạng hóa Giả):**
-   - Tính ma trận tương quan lợi suất 60 phiên gần nhất strictly `<= as_of_date`.
-   - Áp dụng ngưỡng **`MAX_PAIRWISE_CORR = 0.75`** (chỉ nới dự phòng `0.88` khi không đủ 5 mã) cho cả `Case A` (giải ngân mới) lẫn `Case B` (mua bổ sung so với các mã còn nắm giữ thực tế), ngăn việc mua trùng các cặp tương quan cao dưới tên theme khác nhau.
+2. **Chọn Top 5 với Tương quan Động — Phương án C (Phạt mềm + Trần động `P90`):**
+   - Tính phân phối tương quan 60 phiên toàn bộ 50 ETF strictly `<= as_of_date` qua `RiskManager.compute_dynamic_corr_bounds()`.
+   - Thay vách đá cứng `0.75` bằng **Diversification-Adjusted Conviction**:
+     $$\text{Score}_{\text{adj}}(i \mid S) = \text{Conviction}_i - \lambda(p_{\text{stress}}) \cdot \max\!\big(0,\; \rho_{\max}(i, S) - 0.50\big), \quad \lambda = 0.18 + 0.22 \cdot p_{\text{stress}}$$
+     kết hợp trần chặn cứng động $\rho_{\text{hard}}(t) = \text{clip}(P_{90}(t),\, 0.75,\, 0.85)$ cho cả `Case A` và `Case B`, loại bỏ vĩnh viễn các cặp "sinh đôi giả".
    - Giới hạn trước `max_lev_slots` và số mã/theme để không lãng phí slot Top 5 vào mã đòn bẩy sẽ bị `RiskManager` cắt về `0%`.
 3. **Định cỡ Nghịch đảo Biến động (Inverse-Volatility Risk Parity) + Water-Filling:**
    $$\text{Score}_i = \frac{\max(0.05,\; \text{Conviction}_i + \text{shift})}{\max(0.08,\; \sigma_{60d,i})}, \qquad \text{Cap}_i = \min\!\left(c_{\max},\; \max\!\left(0.04,\; c_{\max} \cdot \min\!\left(1,\; \frac{1.50\,\sigma_{\text{target}}}{\sigma_{60d,i}}\right)\right)\right)$$
    Thuật toán Water-filling phân bổ vốn khả dụng tỷ lệ với $\text{Score}_i$ trong giới hạn $\text{Cap}_i$, vừa triệt tiêu rò rỉ tiền mặt Day-1 với giỏ biến động vừa, vừa giữ cân bằng đóng góp rủi ro khi giỏ có các ETF biến động mạnh.
-4. **Động cơ Chuyển đổi Ròng (`Case B` — Nghiêm ngặt `<= 5` lệnh/phiên, Không thanh lý ngầm):**
-   - **Step B0 / B0b:** Lệnh bán bắt buộc khi thoát theo mandate, vượt trần đơn mã (`> cap + 0.1%`), vượt trần ngành (`[THEME CAP TRIM]`), hoặc vượt trần tổng đòn bẩy (`[LEVERAGE CAP TRIM]`).
-   - **Step B1:** Khôi phục bộ đệm tiền mặt kèm cắt tỉa vi mô (`[CASH BUFFER TRIM]`) nếu tiền mặt trượt dưới `min_cash_buffer`.
+4. **Động cơ Chuyển đổi Ròng (`Case B` — Nghiêm ngặt `<= 5` lệnh/phiên, Không thanh lý ngầm, Vùng đệm Trượt giá Định chế):**
+   - **Step B0 / B0b (Passive Drift Tolerance Band):** Mọi lệnh **BUY** mới vẫn bị khóa cứng ở trần `18%` đơn mã / `35%` ngành (`MODERATE`). Với vị thế đang nắm giữ tự trượt giá nhẹ (`+2.0%` đơn mã/ngành, `+1.0%` đòn bẩy, hoặc phần dư `< MIN_RISK_TRIM_EUR = max(€200, 2% NAV)`), hệ thống hiển thị cảnh báo mềm `Passive Drift Advisory` thay vì cắt tỉa vụn `€30–€90`. Khi vượt vùng đệm (`> 20%` đơn mã hoặc `> 37%` ngành), hệ thống cắt một lần dứt khoát về lại trần mục tiêu.
+   - **Step B1:** Khôi phục bộ đệm tiền mặt với vùng đệm trượt `-1.5%` (chặn sàn pháp lý `5.0%`), không cắt tỉa vi mô cho mức trượt nhỏ.
    - **Step B2–B4:** Giải ngân tiền mặt dư và đảo mã tạo alpha với **`SWAP_CONVICTION_HURDLE = 0.10`** (tăng từ `0.03`), luôn xếp toàn bộ lệnh `SELL` trước `BUY` và `Count(SELL) + Count(BUY) <= 5`.
    - **Step B5 (Rào chắn VaR sau giao dịch):** Tự động thu nhỏ/hủy lệnh `BUY` mới (`[VAR-THROTTLED BUY]`) hoặc tỉa mã đang giữ có đóng góp rủi ro $w_i \cdot \sigma_{60d,i}$ cao nhất (`[VAR DE-RISK TRIM]`) nếu 1D 95% VaR sau giao dịch vượt `max_var_target`.
 
@@ -330,7 +339,7 @@ Tệp nguồn: `src/agents/risk.py`.
 | Số lệnh tối đa/phiên (`max_daily_orders`) | 5 | **5** | 5 | Vi phạm cứng (Hard) |
 | **Historical VaR 95% 1 ngày (`max_var_target`)** | **1.20%** | **2.00%** | **3.50%** | **Vi phạm cứng (Phương án A)** |
 | Mục tiêu Biến động năm (`max_volatility_target`) | 12.0% | **18.0%** | 28.0% | Cảnh báo mềm (Soft) |
-| Tương quan cặp 60 phiên (`> 0.80`) | Cảnh báo | Cảnh báo | Cảnh báo | Cảnh báo mềm (Lọc cứng `0.75` ở PM) |
+| Tương quan cặp 60 phiên (`> Trần P90 động`) | Cảnh báo | Cảnh báo | Cảnh báo | Phạt mềm (`> 0.50`) + Chặn cứng `clip(P90, 0.75, 0.85)` |
 
 - **Tự động chiếu về vùng hợp lệ (`auto_rebalance_to_limits`):** Cắt trần đơn mã/đòn bẩy/ngành → Water-filling tái phân bổ thặng dư → Đảm bảo đệm tiền mặt → **Co tỷ trọng theo VaR** ($k = 0.985 \cdot \text{max\_var\_target} / |\text{VaR}_{95}|$) đưa phần dư về Tiền mặt nếu VaR vượt trần.
 - **Kiểm duyệt chỉnh tay HITL:** `validate_user_override(manual_weights, order_count=..., as_of_date=...)` áp dụng nguyên vẹn bộ luật nhân quả cho thao tác chỉnh tay của người dùng ở chế độ `ADVISE`.
@@ -355,11 +364,14 @@ Tệp nguồn: `src/agents/risk.py`.
 | **Kỹ thuật P1** | T4 | Đường dẫn tương đối `data/` & `logs/` phụ thuộc CWD | Neo toàn bộ về `PROJECT_ROOT` (`0` đường dẫn tương đối còn sót) | `test_risk_manager_loads_returns_independent_of_cwd` |
 | **Kỹ thuật P1** | T5 | LangGraph chạy 1 chiều tuyến tính, thiếu phản biện Rủi ro | Thêm `risk_audit_node` + vòng lặp có chặn trên (`MAX_RISK_CRITIQUE_ITERS = 3`) | `test_langgraph_adversarial_critique_loop_*` |
 | **Kỹ thuật P1** | T6 | `validate_user_override()` bỏ sót `order_count` & `as_of_date` | Cập nhật chữ ký hàm & truyền đầy đủ xuống `evaluate_portfolio()` | `test_risk_manager_validate_user_override_*` |
-| **Kỹ thuật P1** | T7 | Thiếu bộ kiểm thử hồi quy tự động Layer-1 | Xây dựng `tests/test_mas_validation.py` (**17 test**) | **17/17 PASSED (exit code 0)** |
+| **Kỹ thuật P1** | T7 | Thiếu bộ kiểm thử hồi quy tự động Layer-1 | Xây dựng `tests/test_mas_validation.py` (**23 test**) | **23/23 PASSED (exit code 0)** |
 | **Tài chính #1** | F1 | Định cỡ mù biến động & `max_var_target` là dead code | **Phương án A:** Inverse-Volatility Conviction Sizing + Hard `max_var_target` Guardrail + Case-B `[VAR-THROTTLED BUY]` / `[VAR DE-RISK TRIM]` | 3 bài test chuyên biệt + Kiểm toán 9/9 phiên |
 | **Tài chính #2** | F2 | Công tắc nhị phân `VIX > 22.0` gây nhảy tilt `0.40–0.57` & whipsaw | Xác suất stress Sigmoid $C^\infty$ (VIX/EMA3 + HY OAS) + Hysteresis (`>= 0.65`) | `test_macro_sigmoid_smooth_transition_across_vix_22` |
-| **Tài chính #3** | F3 | Rủi ro tương quan ẩn ("Đa dạng hóa giả" qua tên Theme) | Ma trận tương quan 60 phiên nhân quả + Chặn `MAX_PAIRWISE_CORR = 0.75` ở cả Case A & Case B | `test_correlation_guardrail_prevents_false_diversification` |
+| **Tài chính #3** | F3 | Rủi ro tương quan ẩn & vách đá cứng `0.75` | **Phương án C:** Phạt tương quan mềm ($\rho > 0.50$, $\lambda \in [0.18, 0.40]$) + Trần động `clip(P90, 0.75, 0.85)` | `test_correlation_guardrail_*` & `test_dynamic_method_c_*` |
 | **Tài chính #4** | F4 | Ngưỡng đảo mã `SWAP_CONVICTION_HURDLE = 0.03` quá nhạy | Nâng lên **`0.10`** loại bỏ đảo mã nhiễu 3 ngày | `test_swap_conviction_hurdle_010_blocks_noisy_whipsaw` |
+| **Tài chính #5** | F5 | Lệnh `[RISK TRIM]` nhỏ lẻ €30–€90 khi vị thế drift nhẹ | **Vùng đệm Passive Drift:** `+2%` đơn mã/ngành, `-1.5%` cash (sàn `5%`), `MIN_RISK_TRIM_EUR >= €200` (giữ chặt trần Active BUY) | `test_passive_drift_tolerance_band_*` |
+| **Tài chính #6** | F6 | Bẫy bắt dao rơi / dead-cat bounce (`SILVER MINERS`, `PALLADIUM LVG`) | **Falling-Knife Guard:** Khóa thưởng `mom_accel` khi dưới `SMA50` + phạt downtrend mượt (`<= -0.28`) | `test_falling_knife_guard_*` |
+| **Quản trị #7** | G7 | Chưa có nhật ký đối chiếu Đề xuất vs. Thực khớp & reset theo session | Xây dựng `trade_journal.py` + `scripts/log_hitl_trade.py` + lưu trữ bất biến `logs/sessions/` khi reset €10k | `test_hitl_trade_journal_*` & `test_portfolio_reset_*` |
 
 ---
 
@@ -367,12 +379,14 @@ Tệp nguồn: `src/agents/risk.py`.
 
 Kiểm chứng theo đúng **Luật thi QDC** (chỉ giao dịch Thứ Hai & Thứ Năm — 9 phiên trong tháng 11/2026, tối đa 5 lệnh/phiên, định giá khớp `T-1 Close` theo QDC FAQ Q1, huấn luyện lại Random Forest strictly `<= T-6` trước mỗi phiên — **100% Zero Look-Ahead Bias**):
 
-| Chỉ tiêu (02/11 → 30/11/2026 — Chuẩn luật QDC Q1 `T-1 Close`) | Baseline cũ (Chưa sửa) | Sau Lỗ hổng #1 (Phương án A) | **Production v2.5 (Đủ 4 nâng cấp)** | Benchmark: MSCI WORLD |
+| Chỉ tiêu (02/11 → 30/11/2026 — Chuẩn luật QDC Q1 `T-1 Close`) | Baseline cũ (Chưa sửa) | Production v2.5 | **Production v2.6 (Mới nhất)** | Benchmark: MSCI WORLD |
 | :--- | :---: | :---: | :---: | :---: |
-| **Tổng Lợi suất / NAV cuối (Vốn €10,000)** | `-6.42%` (`€9,357.77`) | `-5.22%` (`€9,478.39`) | **`-0.97%` (`€9,903.10`)** (`+545 bps`) | `-0.76%` (`€9,924.05`) |
-| **Biến động Năm hóa Thực tế** | `39.90%` | `33.91%` | **`19.14%`** *(thấp hơn MSCI World)* | `26.21%` |
-| **Sụt giảm Tối đa (Max Drawdown)** | `-16.03%` | `-13.18%` | **`-6.87%`** *(tốt hơn MSCI World)* | `-7.13%` |
-| **Phiên sụt mạnh nhất (20/11)** | `-5.28%` | `-4.29%` | **`-1.32%`** *(giảm 4× rủi ro đuôi)* | `-3.21%` |
-| **Tỷ số Sharpe / Sortino** | `-1.80` / `-1.86` | `-1.73` / `-1.83` | **`-0.52` / `-0.62`** | `-0.22` / `-0.22` |
-| **Tổng số lệnh / Turnover (€)** | `33` / `€36,344` | `34` / `€26,016` | **`23` / `€14,987`** (`-58.8%` churn) | `1` / `€10,000` |
-| **Tuân thủ rủi ro (`Risk_Approved` / `VaR ≤ 2%` / `MaxCorr ≤ 0.75`)** | Có phiên vi phạm drift | `9/9` đạt chuẩn VaR | **`9/9` (`100%`) Approved, `0` vi phạm, `MaxCorr ≤ 0.73`** | N/A |
+| **Tổng Lợi suất / NAV cuối (Vốn €10,000)** | `-6.42%` (`€9,357.77`) | `-0.97%` (`€9,903.10`) | **`+1.07%` (`€10,107.42`)** (**`+183 bps` vs. World**) | `-0.76%` (`€9,924.05`) |
+| **Lợi suất thận trọng khớp giá Day-T Close** | — | — | **`+1.25%` (`€10,125.23`)** | `-0.76%` (`€9,924.05`) |
+| **Biến động Năm hóa Thực tế** | `39.90%` | `19.14%` | **`16.53%`** *(thấp hơn MSCI World `9.68%`)* | `26.21%` |
+| **Sụt giảm Tối đa (Max Drawdown)** | `-16.03%` | `-6.87%` | **`-5.61%`** *(tốt hơn MSCI World `+152 bps`)* | `-7.13%` |
+| **Phiên sập 20/11 / Ngày tệ nhất tháng** | `-5.28%` | `-1.32%` | **`-1.02%`** *(20/11, giảm >5× rủi ro đuôi)* / **`-1.63%`** *(tệ nhất)* | `-3.21%` |
+| **Tỷ số Sharpe / Sortino** | `-1.80` / `-1.86` | `-0.52` / `-0.62` | **`+0.85` / `+0.99`** *(Alpha điều chỉnh rủi ro dương)* | `-0.22` / `-0.22` |
+| **Tổng số lệnh / Turnover (€)** | `33` / `€36,344` | `23` / `€14,987` | **`12` / `€13,964`** (`-61.6%` churn, `5/9` phiên `HOLD`) | `1` / `€10,000` |
+| **Cửa sổ 5 phiên chuẩn QDC (02/11 → 18/11)** | `-6.24%` | `-3.80%` | **`-1.15%` (`€9,885.21`)** (`+84 bps` vs. World, Vol `16.52%`) | `-1.99%` (`€9,801.06`) |
+| **Tuân thủ rủi ro (`Risk_Approved` / `VaR ≤ 2%` / `DynCorr`)** | Có phiên vi phạm drift | `9/9` Approved (`VaR ≤ 1.50%`) | **`9/9` (`100%`) Approved, `0` vi phạm, `VaR ≤ 1.19%`, `MaxCorr ≤ 0.73`** | N/A |

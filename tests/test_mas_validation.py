@@ -657,6 +657,228 @@ def test_hitl_trade_journal_logs_proposed_vs_executed_and_recalculates_actual_na
         assert "PROPOSED" in csv_txt and "EXECUTED" in csv_txt and "MODIFIED" in csv_txt
 
 
+def test_passive_drift_tolerance_band_blocks_uneconomic_micro_trims():
+    """
+    Institutional Control Band (UCITS / Belfius Re=Bel):
+    1) Mild passive drift (18.6%, 18.9%, 18.5% on Moderate 18% cap -> inside +2.0% band up to 20.0%)
+       must NOT generate uneconomic €30-€90 [RISK TRIM] micro-orders; MAS should HOLD (0 orders)
+       with Risk_Approved=True and emit soft Passive Drift Advisory warnings.
+    2) Severe drift (21.5% > 20.0% tolerance band) MUST trigger a single economic [RISK TRIM]
+       (>= €200) trimming back to 18.0% target cap.
+    3) Active BUY pushing an ETF above 18.0% (e.g. 18.6%) MUST STILL be rejected as a hard violation.
+    """
+    rm = RiskManager(risk_profile="MODERATE")  # target cap 18%, passive drift ceiling 20%
+    pm = PortfolioManagerAgent(risk_manager=rm)
+
+    # Case 1: Mild passive drift (18.6%, 18.9%, 18.5%) — cash 9.5% (within 1.5% band of 10%)
+    mild_holdings = {
+        "WORLD MIN VOL": {"ticker": "WORLD MIN VOL", "shares": 25.0, "market_value": 1860.0},
+        "STAPLES": {"ticker": "STAPLES", "shares": 35.0, "market_value": 1890.0},
+        "HEALTH CARE": {"ticker": "HEALTH CARE", "shares": 30.0, "market_value": 1850.0},
+        "GOLD": {"ticker": "GOLD", "shares": 25.0, "market_value": 1750.0},
+        "EUROPE 600": {"ticker": "EUROPE 600", "shares": 25.0, "market_value": 1700.0},
+    }
+    tech_signals = {
+        t: {"composite_score": 0.28, "rf_probability": 0.64, "trend": "BULLISH", "summary_reason": "steady trend"}
+        for t in mild_holdings
+    }
+    prop_mild, eval_mild = pm.construct_portfolio(
+        trading_date="2026-12-07",
+        tech_signals=tech_signals,
+        macro_briefing=_dummy_macro("NEUTRAL"),
+        starting_capital_eur=10000.0,
+        risk_profile="MODERATE",
+        current_holdings=mild_holdings,
+        as_of_date="2026-12-04",
+        skip_llm_memo=True,
+    )
+    assert len(prop_mild.orders) == 0, f"Expected Hold Discipline (0 micro-trims), got: {prop_mild.orders}"
+    assert eval_mild.is_approved is True, f"Mild passive drift wrongly rejected: {eval_mild.violations}"
+    assert any("Passive Drift Advisory" in w for w in eval_mild.warnings), (
+        f"Expected Passive Drift Advisory warning, got: {eval_mild.warnings}"
+    )
+
+    # Case 2: Severe passive drift (21.5% > 20.0% tolerance ceiling) -> MUST trim economically back to 18.0%
+    severe_holdings = dict(mild_holdings)
+    severe_holdings["STAPLES"] = {"ticker": "STAPLES", "shares": 40.0, "market_value": 2150.0}
+    severe_holdings["EUROPE 600"] = {"ticker": "EUROPE 600", "shares": 20.0, "market_value": 1440.0}
+    prop_sev, eval_sev = pm.construct_portfolio(
+        trading_date="2026-12-07",
+        tech_signals=tech_signals,
+        macro_briefing=_dummy_macro("NEUTRAL"),
+        starting_capital_eur=10000.0,
+        risk_profile="MODERATE",
+        current_holdings=severe_holdings,
+        as_of_date="2026-12-04",
+        skip_llm_memo=True,
+    )
+    staples_sells = [o for o in prop_sev.orders if o.ticker == "STAPLES" and o.action == "SELL"]
+    assert len(staples_sells) == 1, f"Expected single economic [RISK TRIM] on STAPLES (21.5%), got: {prop_sev.orders}"
+    assert staples_sells[0].estimated_amount_eur >= 200.0, f"Trim too small: {staples_sells[0]}"
+    assert eval_sev.is_approved is True, f"Post-trim portfolio rejected: {eval_sev.violations}"
+
+    # Case 3: Active BUY pushing STAPLES to 18.6% MUST still be blocked (zero drift tolerance for active buys!)
+    ev_active_buy = rm.evaluate_portfolio(
+        {"STAPLES": 0.186, "GOLD": 0.18, "WORLD MIN VOL": 0.18, "HEALTH CARE": 0.18, "EUROPE 600": 0.174},
+        order_count=1,
+        as_of_date="2026-12-04",
+        allow_passive_drift=True,
+        active_buy_tickers={"STAPLES"},
+    )
+    assert ev_active_buy.is_approved is False, "Active BUY above 18.0% cap must remain a hard violation!"
+    assert any("Single Asset Breach: STAPLES" in v for v in ev_active_buy.violations)
+
+
+def test_portfolio_reset_archives_closed_session_and_starts_clean_new_session():
+    """
+    Verifies Reset Portfolio to €10,000 behavior:
+      1. Active Web UI view & NAV reset cleanly to €10,000 cash and 0 positions/trades.
+      2. Closed session's trade log remains permanently preserved in master JSONL, master CSV,
+         and a dedicated sealed archive file under `logs/sessions/`.
+      3. Post-reset trades are logged strictly into a new session (`session-002`), never appended
+         to the closed session and never mixing old holdings into the new €10,000 portfolio.
+    """
+    import tempfile
+    from pathlib import Path
+    from src.pipeline.trade_journal import (
+        record_hitl_session,
+        recalculate_portfolio_from_journal,
+        close_session_and_start_new,
+        load_journal_entries,
+        get_active_session_id,
+    )
+
+    prices = pd.read_parquet(PROJECT_ROOT / "data" / "etf_prices_eur.parquet")
+    with tempfile.TemporaryDirectory() as tmp:
+        j_path = Path(tmp) / "hitl_trade_journal.jsonl"
+        c_path = Path(tmp) / "hitl_trade_journal.csv"
+        s_dir = Path(tmp) / "sessions"
+
+        # 1. Session 001: trade GOLD
+        assert get_active_session_id(j_path) == "session-001"
+        r1 = record_hitl_session(
+            trading_date="2026-12-07",
+            as_of_date="2026-12-04",
+            proposed_orders=[{"action": "BUY", "ticker": "GOLD", "amount_eur": 2000.0}],
+            executed_orders=[{"action": "BUY", "ticker": "GOLD", "amount_eur": 2000.0}],
+            human_notes="Session 1 trade",
+            prices_df=prices,
+            journal_path=j_path,
+            csv_path=c_path,
+            sync_ledger=False,
+        )
+        assert r1["portfolio_session_id"] == "session-001"
+
+        # 2. Reset Portfolio -> seals session-001 & opens session-002
+        roll = close_session_and_start_new(
+            journal_path=j_path,
+            csv_path=c_path,
+            sessions_dir=s_dir,
+            initial_capital=10000.0,
+        )
+        assert roll["closed_session_id"] == "session-001"
+        assert roll["new_session_id"] == "session-002"
+        assert roll["closed_entries_count"] == 1
+        assert roll["archived_jsonl_path"] and Path(roll["archived_jsonl_path"]).exists()
+        assert roll["archived_csv_path"] and Path(roll["archived_csv_path"]).exists()
+        archived_snapshot_before = Path(roll["archived_jsonl_path"]).read_text(encoding="utf-8")
+
+        # Web UI / active session view is completely cleared to €10,000 cash
+        fresh = recalculate_portfolio_from_journal(
+            journal_path=j_path, prices_df=prices, sync_ledger=False
+        )
+        assert fresh["active_session_id"] == "session-002"
+        assert fresh["archived_sessions_count"] == 1
+        assert fresh["sessions_logged"] == 0
+        assert fresh["entries"] == []
+        assert fresh["actual_portfolio"]["cash_eur"] == 10000.0
+        assert fresh["actual_portfolio"]["positions"] == []
+
+        # Full audit history still retains session-001 untouched
+        all_hist = load_journal_entries(j_path, deduplicate_by_date=True, active_session_only=False)
+        assert len(all_hist) == 1 and all_hist[0]["portfolio_session_id"] == "session-001"
+
+        # 3. Session 002: trade STAPLES on the SAME calendar date (2026-12-07)
+        r2 = record_hitl_session(
+            trading_date="2026-12-07",
+            as_of_date="2026-12-04",
+            proposed_orders=[{"action": "BUY", "ticker": "STAPLES", "amount_eur": 1500.0}],
+            executed_orders=[{"action": "BUY", "ticker": "STAPLES", "amount_eur": 1500.0}],
+            human_notes="Session 2 fresh trade",
+            prices_df=prices,
+            journal_path=j_path,
+            csv_path=c_path,
+            sync_ledger=False,
+        )
+        assert r2["portfolio_session_id"] == "session-002"
+
+        # Active portfolio holds ONLY STAPLES (€8,500 cash) — ZERO leakage of GOLD from session-001!
+        s2_reval = recalculate_portfolio_from_journal(
+            journal_path=j_path, prices_df=prices, sync_ledger=False
+        )
+        held_s2 = {p["ticker"] for p in s2_reval["actual_portfolio"]["positions"]}
+        assert held_s2 == {"STAPLES"}, f"Old session leaked into session-002: {held_s2}"
+        assert abs(s2_reval["actual_portfolio"]["cash_eur"] - 8500.0) < 1.0
+
+        # Sealed session-001 archive file was NEVER modified after reset
+        assert Path(roll["archived_jsonl_path"]).read_text(encoding="utf-8") == archived_snapshot_before
+        assert "STAPLES" not in archived_snapshot_before
+
+        # Master CSV permanently preserves BOTH session-001 (GOLD) and session-002 (STAPLES)
+        csv_txt = c_path.read_text(encoding="utf-8")
+        assert "Portfolio_Session_ID" in csv_txt
+        assert "session-001" in csv_txt and "GOLD" in csv_txt
+        assert "session-002" in csv_txt and "STAPLES" in csv_txt
+
+
+def test_falling_knife_guard_penalizes_downtrending_silver_and_palladium():
+    """
+    Verifies Falling-Knife Guard on real 2026-12-04 market data:
+      - Downtrending assets below SMA50 with deep 63d drop (SILVER MINERS, PALLADIUM LVG)
+        receive an explicit Falling-Knife Guard penalty and no dead-cat bounce bonus.
+      - Uptrending GOLD MINERS (above SMA50, positive 6M momentum) outranks SILVER MINERS
+        within Precious Metals.
+    """
+    from src.agents.technical import evaluate_all_etfs
+    from src.agents.macro_indicator import evaluate_macro_indicator_agent
+
+    prices = pd.read_parquet(PROJECT_ROOT / "data" / "etf_prices_eur.parquet")
+    if not isinstance(prices.index, pd.DatetimeIndex):
+        prices.index = pd.to_datetime(prices.index)
+    tech = evaluate_all_etfs(prices.loc[:"2026-12-04"])
+    macro = evaluate_macro_indicator_agent(trading_date="2026-12-07", as_of_date="2026-12-04")
+    pm = PortfolioManagerAgent(risk_manager=RiskManager("MODERATE"))
+    conv = pm.compute_conviction_scores(tech, macro)
+
+    assert "Falling-Knife Guard" in tech["SILVER MINERS"].summary_reason
+    assert "Falling-Knife Guard" in tech["PALLADIUM LVG"].summary_reason
+    assert "Falling-Knife Guard" not in tech["GOLD MINERS"].summary_reason
+    assert conv["GOLD MINERS"] > conv["SILVER MINERS"], (
+        f"Expected uptrending GOLD MINERS ({conv['GOLD MINERS']:.4f}) > downtrending SILVER MINERS ({conv['SILVER MINERS']:.4f})"
+    )
+    assert conv["PALLADIUM LVG"] < 0.0, f"Crashing PALLADIUM LVG should be negative conviction, got {conv['PALLADIUM LVG']:.4f}"
+
+
+def test_dynamic_method_c_correlation_bounds_adapt_to_regime_and_stress():
+    """
+    Verifies Method C Dynamic Correlation Guardrail:
+      - Dynamic hard cap `clip(P90(t), 0.75, 0.85)` adapts upward from quiet regime (Oct 2026: 0.75)
+        to higher-correlation stress regime (Dec 2026: ~0.80), strictly bounded in [0.75, 0.85].
+      - Soft correlation penalty slope `lambda(stress)` increases monotonically with stress_probability.
+    """
+    rm = RiskManager(risk_profile="MODERATE")
+    b_quiet = rm.compute_dynamic_corr_bounds(as_of_date="2026-10-30", window=60, stress_probability=0.15)
+    b_stress = rm.compute_dynamic_corr_bounds(as_of_date="2026-12-04", window=60, stress_probability=0.70)
+
+    assert 0.75 <= b_quiet["hard_cap"] <= 0.85
+    assert 0.75 <= b_stress["hard_cap"] <= 0.85
+    assert b_stress["hard_cap"] > b_quiet["hard_cap"], (
+        f"Expected dynamic P90 cap to adapt upward in higher-corr Dec vs Oct: {b_quiet} vs {b_stress}"
+    )
+    assert b_stress["penalty_lambda"] > b_quiet["penalty_lambda"]
+    assert b_quiet["soft_floor"] == 0.50
+
+
 if __name__ == "__main__":
     test_fns = [v for k, v in list(globals().items()) if k.startswith("test_") and callable(v)]
     passed = 0

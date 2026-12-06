@@ -40,6 +40,7 @@ from src.pipeline.portfolio_ledger import (
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_JOURNAL_JSONL = PROJECT_ROOT / "logs" / "hitl_trade_journal.jsonl"
 DEFAULT_JOURNAL_CSV = PROJECT_ROOT / "reports" / "hitl_trade_journal.csv"
+DEFAULT_SESSIONS_DIR = PROJECT_ROOT / "logs" / "sessions"
 DEFAULT_PRICES_PARQUET = PROJECT_ROOT / "data" / "etf_prices_eur.parquet"
 
 _META_MAP = {e.ticker: e for e in ETF_UNIVERSE}
@@ -242,35 +243,222 @@ def compute_order_diff(
     }
 
 
-def load_journal_entries(
-    journal_path: Path = DEFAULT_JOURNAL_JSONL,
-    deduplicate_by_date: bool = True,
-) -> List[Dict[str, Any]]:
-    """Loads HITL journal records. When deduplicating, the latest entry for each `trading_date` wins."""
+def _parse_session_num(session_id: str) -> int:
+    m = re.search(r"(\d+)$", str(session_id or ""))
+    return int(m.group(1)) if m else 1
+
+
+def get_active_session_id(journal_path: Path = DEFAULT_JOURNAL_JSONL) -> str:
+    """
+    Returns the currently active portfolio session ID (e.g. 'session-001', 'session-002', ...).
+    Each portfolio reset appends an immutable `SESSION_RESET` boundary record advancing the ID.
+    """
     path = Path(journal_path)
     if not path.exists():
-        return []
+        return "session-001"
 
-    raw_entries: List[Dict[str, Any]] = []
+    current_session = "session-001"
     with open(path, "r", encoding="utf-8") as f:
         for line in f:
             line = line.strip()
             if not line:
                 continue
             try:
-                raw_entries.append(json.loads(line))
+                rec = json.loads(line)
             except Exception:
                 continue
+            if rec.get("event_type") == "SESSION_RESET":
+                nxt = rec.get("new_session_id")
+                current_session = str(nxt) if nxt else f"session-{_parse_session_num(current_session) + 1:03d}"
+            elif rec.get("portfolio_session_id"):
+                current_session = str(rec["portfolio_session_id"])
+    return current_session
+
+
+def load_journal_entries(
+    journal_path: Path = DEFAULT_JOURNAL_JSONL,
+    deduplicate_by_date: bool = True,
+    active_session_only: bool = True,
+) -> List[Dict[str, Any]]:
+    """
+    Loads HITL journal trade records.
+    - Respects immutable `SESSION_RESET` boundaries:
+      * When `active_session_only=True` (default): returns ONLY trade entries belonging to the
+        currently active session (after the latest reset), so the Web UI and active NAV start fresh.
+      * When `active_session_only=False`: returns trade entries across ALL archived + active sessions.
+    - When deduplicating, the latest entry per `(portfolio_session_id, trading_date)` wins so
+      different sessions trading the same calendar date never overwrite each other.
+    """
+    path = Path(journal_path)
+    if not path.exists():
+        return []
+
+    current_session = "session-001"
+    trade_entries: List[Dict[str, Any]] = []
+    with open(path, "r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                rec = json.loads(line)
+            except Exception:
+                continue
+            if rec.get("event_type") == "SESSION_RESET":
+                nxt = rec.get("new_session_id")
+                current_session = str(nxt) if nxt else f"session-{_parse_session_num(current_session) + 1:03d}"
+                continue
+            if not rec.get("portfolio_session_id"):
+                rec["portfolio_session_id"] = current_session
+            else:
+                current_session = str(rec["portfolio_session_id"])
+            trade_entries.append(rec)
+
+    if active_session_only:
+        trade_entries = [e for e in trade_entries if e.get("portfolio_session_id") == current_session]
 
     if not deduplicate_by_date:
-        return raw_entries
+        return trade_entries
 
-    by_date: Dict[str, Dict[str, Any]] = {}
-    for entry in raw_entries:
+    by_key: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    session_order: List[str] = []
+    for entry in trade_entries:
+        sid = str(entry.get("portfolio_session_id", "session-001"))
         dt_key = str(entry.get("trading_date", ""))[:10]
+        if sid not in session_order:
+            session_order.append(sid)
         if dt_key:
-            by_date[dt_key] = entry
-    return [by_date[k] for k in sorted(by_date.keys())]
+            by_key[(sid, dt_key)] = entry
+
+    ordered: List[Dict[str, Any]] = []
+    for sid in session_order:
+        dates_for_sid = sorted(dt for (s, dt) in by_key.keys() if s == sid)
+        for dt in dates_for_sid:
+            ordered.append(by_key[(sid, dt)])
+    return ordered
+
+
+def _write_entries_csv(entries: List[Dict[str, Any]], out_path: Path) -> Path:
+    out = Path(out_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    fieldnames = [
+        "Portfolio_Session_ID", "Trading_Date", "As_Of_T1", "Risk_Profile", "Human_Decision", "Record_Type",
+        "Order_No", "Action", "Ticker", "ISIN", "Exec_Price_EUR", "Amount_EUR",
+        "Shares", "Weight_Pct", "Human_Notes", "Post_Trade_NAV_EUR", "Post_Trade_Cash_EUR",
+    ]
+    with open(out, "w", encoding="utf-8", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=fieldnames)
+        writer.writeheader()
+        for entry in entries:
+            post = entry.get("post_trade_valuation", {})
+            sid = entry.get("portfolio_session_id", "session-001")
+            for rec_type, key in (("PROPOSED", "proposed_orders"), ("EXECUTED", "executed_orders")):
+                ords = entry.get(key, [])
+                if not ords:
+                    writer.writerow({
+                        "Portfolio_Session_ID": sid,
+                        "Trading_Date": entry.get("trading_date"),
+                        "As_Of_T1": entry.get("as_of_date"),
+                        "Risk_Profile": entry.get("risk_profile"),
+                        "Human_Decision": entry.get("human_decision"),
+                        "Record_Type": rec_type,
+                        "Order_No": 0,
+                        "Action": "HOLD",
+                        "Ticker": "-",
+                        "ISIN": "-",
+                        "Exec_Price_EUR": "",
+                        "Amount_EUR": 0.0,
+                        "Shares": 0.0,
+                        "Weight_Pct": 0.0,
+                        "Human_Notes": entry.get("human_notes", ""),
+                        "Post_Trade_NAV_EUR": post.get("total_nav_eur", ""),
+                        "Post_Trade_Cash_EUR": post.get("cash_eur", ""),
+                    })
+                else:
+                    for idx, o in enumerate(ords, 1):
+                        writer.writerow({
+                            "Portfolio_Session_ID": sid,
+                            "Trading_Date": entry.get("trading_date"),
+                            "As_Of_T1": entry.get("as_of_date"),
+                            "Risk_Profile": entry.get("risk_profile"),
+                            "Human_Decision": entry.get("human_decision"),
+                            "Record_Type": rec_type,
+                            "Order_No": idx,
+                            "Action": o.get("action"),
+                            "Ticker": o.get("ticker"),
+                            "ISIN": o.get("isin", ""),
+                            "Exec_Price_EUR": o.get("exec_price_eur", ""),
+                            "Amount_EUR": o.get("amount_eur", 0.0),
+                            "Shares": o.get("shares", 0.0),
+                            "Weight_Pct": o.get("weight_pct", 0.0),
+                            "Human_Notes": entry.get("human_notes", ""),
+                            "Post_Trade_NAV_EUR": post.get("total_nav_eur", ""),
+                            "Post_Trade_Cash_EUR": post.get("cash_eur", ""),
+                        })
+    return out
+
+
+def close_session_and_start_new(
+    journal_path: Path = DEFAULT_JOURNAL_JSONL,
+    csv_path: Path = DEFAULT_JOURNAL_CSV,
+    sessions_dir: Path = DEFAULT_SESSIONS_DIR,
+    initial_capital: float = 10000.0,
+    reason: str = "Portfolio reset to €10,000.00 — previous session sealed immutably.",
+) -> Dict[str, Any]:
+    """
+    Seals the current portfolio session immutably (preserving all prior trades in repo logs)
+    and starts a brand-new session ID. Subsequent trades are written strictly to the new session
+    and never appended to or mixed with closed sessions.
+    """
+    j_path = Path(journal_path)
+    j_path.parent.mkdir(parents=True, exist_ok=True)
+
+    closed_session_id = get_active_session_id(j_path)
+    closed_entries = load_journal_entries(j_path, deduplicate_by_date=True, active_session_only=True)
+    new_session_id = f"session-{_parse_session_num(closed_session_id) + 1:03d}"
+
+    now_utc = datetime.now(timezone.utc)
+    ts_tag = now_utc.strftime("%Y%m%d_%H%M%S")
+    archived_jsonl: Optional[str] = None
+    archived_csv: Optional[str] = None
+
+    # Seal a dedicated frozen archive file for the closed session if it had any trades
+    if closed_entries:
+        s_dir = Path(sessions_dir)
+        s_dir.mkdir(parents=True, exist_ok=True)
+        arch_j = s_dir / f"hitl_{closed_session_id}_{ts_tag}.jsonl"
+        with open(arch_j, "w", encoding="utf-8") as f:
+            for e in closed_entries:
+                f.write(json.dumps(e, ensure_ascii=False) + "\n")
+        arch_c = _write_entries_csv(closed_entries, s_dir / f"hitl_{closed_session_id}_{ts_tag}.csv")
+        archived_jsonl = str(arch_j)
+        archived_csv = str(arch_c)
+
+    # Append immutable SESSION_RESET boundary marker to master journal (never delete old entries)
+    reset_marker = {
+        "event_type": "SESSION_RESET",
+        "closed_session_id": closed_session_id,
+        "new_session_id": new_session_id,
+        "closed_entries_count": len(closed_entries),
+        "archived_jsonl_path": archived_jsonl,
+        "archived_csv_path": archived_csv,
+        "reset_capital_eur": float(initial_capital),
+        "timestamp_utc": now_utc.isoformat(),
+        "reason": reason,
+    }
+    with open(j_path, "a", encoding="utf-8") as f:
+        f.write(json.dumps(reset_marker, ensure_ascii=False) + "\n")
+
+    # Refresh master CSV so it retains every closed session under Portfolio_Session_ID
+    export_journal_csv(journal_path=j_path, csv_path=csv_path)
+
+    return {
+        "closed_session_id": closed_session_id,
+        "new_session_id": new_session_id,
+        "closed_entries_count": len(closed_entries),
+        "archived_jsonl_path": archived_jsonl,
+        "archived_csv_path": archived_csv,
+    }
 
 
 def _simulate_order_stream(
@@ -508,14 +696,27 @@ def recalculate_portfolio_from_journal(
     valuation_date: Optional[str] = None,
     sync_ledger: bool = True,
     ledger: Optional[PortfolioLedger] = None,
+    active_session_only: bool = True,
 ) -> Dict[str, Any]:
     """
-    Replays all actually executed (`executed_orders`) HITL trades from the journal,
-    recalculates exact Portfolio NAV & Positions at `valuation_date` (or latest market close),
-    computes HITL Value-Add vs. unmodified AI proposals, and optionally syncs `PortfolioLedger`.
+    Replays all actually executed (`executed_orders`) HITL trades from the active session
+    (or all sessions if `active_session_only=False`), recalculates exact Portfolio NAV & Positions
+    at `valuation_date` (or latest market close), computes HITL Value-Add vs. unmodified AI proposals,
+    and optionally syncs `PortfolioLedger`.
     """
     df = _load_prices(prices_df)
-    entries = load_journal_entries(journal_path, deduplicate_by_date=True)
+    active_sid = get_active_session_id(journal_path)
+    entries = load_journal_entries(
+        journal_path, deduplicate_by_date=True, active_session_only=active_session_only
+    )
+    all_entries = load_journal_entries(
+        journal_path, deduplicate_by_date=True, active_session_only=False
+    )
+    archived_sessions = sorted({
+        str(e.get("portfolio_session_id", "session-001"))
+        for e in all_entries
+        if str(e.get("portfolio_session_id", "session-001")) != active_sid
+    })
 
     actual_res = _simulate_order_stream(
         entries, "executed_orders", df, initial_capital=initial_capital, valuation_date=valuation_date
@@ -559,6 +760,9 @@ def recalculate_portfolio_from_journal(
     hitl_val_add_pct = round(actual_res["cumulative_return_pct"] - ai_shadow_res["cumulative_return_pct"], 2)
 
     return {
+        "active_session_id": active_sid,
+        "archived_sessions_count": len(archived_sessions),
+        "archived_session_ids": archived_sessions,
         "sessions_logged": len(entries),
         "actual_portfolio": {k: v for k, v in actual_res.items() if k not in ("positions_obj", "trade_records", "snapshots")},
         "ai_proposed_shadow_portfolio": {
@@ -576,63 +780,9 @@ def export_journal_csv(
     journal_path: Path = DEFAULT_JOURNAL_JSONL,
     csv_path: Path = DEFAULT_JOURNAL_CSV,
 ) -> Path:
-    """Exports the HITL journal to a clean flat CSV comparing PROPOSED vs. EXECUTED orders."""
-    entries = load_journal_entries(journal_path, deduplicate_by_date=True)
-    out = Path(csv_path)
-    out.parent.mkdir(parents=True, exist_ok=True)
-
-    fieldnames = [
-        "Trading_Date", "As_Of_T1", "Risk_Profile", "Human_Decision", "Record_Type",
-        "Order_No", "Action", "Ticker", "ISIN", "Exec_Price_EUR", "Amount_EUR",
-        "Shares", "Weight_Pct", "Human_Notes", "Post_Trade_NAV_EUR", "Post_Trade_Cash_EUR",
-    ]
-    with open(out, "w", encoding="utf-8", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=fieldnames)
-        writer.writeheader()
-        for entry in entries:
-            post = entry.get("post_trade_valuation", {})
-            for rec_type, key in (("PROPOSED", "proposed_orders"), ("EXECUTED", "executed_orders")):
-                ords = entry.get(key, [])
-                if not ords:
-                    writer.writerow({
-                        "Trading_Date": entry.get("trading_date"),
-                        "As_Of_T1": entry.get("as_of_date"),
-                        "Risk_Profile": entry.get("risk_profile"),
-                        "Human_Decision": entry.get("human_decision"),
-                        "Record_Type": rec_type,
-                        "Order_No": 0,
-                        "Action": "HOLD",
-                        "Ticker": "-",
-                        "ISIN": "-",
-                        "Exec_Price_EUR": "",
-                        "Amount_EUR": 0.0,
-                        "Shares": 0.0,
-                        "Weight_Pct": 0.0,
-                        "Human_Notes": entry.get("human_notes", ""),
-                        "Post_Trade_NAV_EUR": post.get("total_nav_eur", ""),
-                        "Post_Trade_Cash_EUR": post.get("cash_eur", ""),
-                    })
-                else:
-                    for idx, o in enumerate(ords, 1):
-                        writer.writerow({
-                            "Trading_Date": entry.get("trading_date"),
-                            "As_Of_T1": entry.get("as_of_date"),
-                            "Risk_Profile": entry.get("risk_profile"),
-                            "Human_Decision": entry.get("human_decision"),
-                            "Record_Type": rec_type,
-                            "Order_No": idx,
-                            "Action": o.get("action"),
-                            "Ticker": o.get("ticker"),
-                            "ISIN": o.get("isin", ""),
-                            "Exec_Price_EUR": o.get("exec_price_eur", ""),
-                            "Amount_EUR": o.get("amount_eur", 0.0),
-                            "Shares": o.get("shares", 0.0),
-                            "Weight_Pct": o.get("weight_pct", 0.0),
-                            "Human_Notes": entry.get("human_notes", ""),
-                            "Post_Trade_NAV_EUR": post.get("total_nav_eur", ""),
-                            "Post_Trade_Cash_EUR": post.get("cash_eur", ""),
-                        })
-    return out
+    """Exports ALL HITL journal sessions (archived + active) to a flat CSV with Portfolio_Session_ID."""
+    entries = load_journal_entries(journal_path, deduplicate_by_date=True, active_session_only=False)
+    return _write_entries_csv(entries, Path(csv_path))
 
 
 def record_hitl_session(
@@ -651,8 +801,9 @@ def record_hitl_session(
     ledger: Optional[PortfolioLedger] = None,
 ) -> Dict[str, Any]:
     """
-    Logs a complete HITL trading session (AI Proposed vs. Human-Adjusted Executed orders),
-    recalculates portfolio NAV & positions strictly from actually executed ETFs, and updates CSV + Ledger.
+    Logs a complete HITL trading session (AI Proposed vs. Human-Adjusted Executed orders)
+    strictly into the currently active portfolio session, recalculates portfolio NAV & positions
+    from actually executed ETFs in this session, and updates CSV + Ledger.
     """
     if len(executed_orders) > 5:
         raise ValueError(f"QDC Rule Violation: At most 5 executed orders allowed per session, got {len(executed_orders)}.")
@@ -660,8 +811,14 @@ def record_hitl_session(
     df = _load_prices(prices_df)
     ref_px = _resolve_as_of_prices(df, as_of_date)
 
-    # Pre-trade NAV estimate from prior sessions
-    prior_entries = [e for e in load_journal_entries(journal_path, deduplicate_by_date=True) if str(e.get("trading_date", ""))[:10] < trading_date[:10]]
+    j_path = Path(journal_path)
+    active_sid = get_active_session_id(j_path)
+
+    # Pre-trade NAV estimate strictly from prior trades within the ACTIVE session
+    prior_entries = [
+        e for e in load_journal_entries(j_path, deduplicate_by_date=True, active_session_only=True)
+        if str(e.get("trading_date", ""))[:10] < trading_date[:10]
+    ]
     prior_state = _simulate_order_stream(prior_entries, "executed_orders", df, initial_capital=initial_capital, valuation_date=as_of_date)
     pre_nav = prior_state["total_nav_eur"]
 
@@ -671,7 +828,8 @@ def record_hitl_session(
     decision, diff_summary = compute_order_diff(norm_proposed, norm_executed)
 
     entry = {
-        "session_id": f"hitl-{trading_date[:10]}-{datetime.now(timezone.utc).strftime('%H%M%S')}",
+        "portfolio_session_id": active_sid,
+        "session_id": f"hitl-{active_sid}-{trading_date[:10]}-{datetime.now(timezone.utc).strftime('%H%M%S')}",
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
         "trading_date": trading_date[:10],
         "as_of_date": as_of_date[:10],
@@ -685,23 +843,26 @@ def record_hitl_session(
         "pre_trade_nav_eur": pre_nav,
     }
 
-    j_path = Path(journal_path)
     j_path.parent.mkdir(parents=True, exist_ok=True)
     with open(j_path, "a", encoding="utf-8") as f:
         f.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
-    # Recalculate entire portfolio strictly from actually executed orders up to latest close
+    # Recalculate active-session portfolio strictly from actually executed orders up to latest close
     reval = recalculate_portfolio_from_journal(
         journal_path=j_path,
         prices_df=df,
         initial_capital=initial_capital,
         sync_ledger=sync_ledger,
         ledger=ledger,
+        active_session_only=True,
     )
 
-    # Compute session-date post-trade snapshot for the CSV & return payload
+    # Compute session-date post-trade snapshot within the active session
     post_at_as_of = _simulate_order_stream(
-        [e for e in load_journal_entries(j_path, deduplicate_by_date=True) if str(e.get("trading_date", ""))[:10] <= trading_date[:10]],
+        [
+            e for e in load_journal_entries(j_path, deduplicate_by_date=True, active_session_only=True)
+            if str(e.get("trading_date", ""))[:10] <= trading_date[:10]
+        ],
         "executed_orders",
         df,
         initial_capital=initial_capital,
@@ -723,6 +884,7 @@ def record_hitl_session(
     saved_csv = export_journal_csv(journal_path=j_path, csv_path=csv_path)
 
     return {
+        "portfolio_session_id": active_sid,
         "entry": entry,
         "recalculated_portfolio": reval["actual_portfolio"],
         "ai_proposed_shadow_portfolio": reval["ai_proposed_shadow_portfolio"],

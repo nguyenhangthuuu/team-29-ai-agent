@@ -409,22 +409,36 @@ def evaluate_etf_technical(
     # Map probability [0, 1] to composite score [-1, +1]
     composite_score = float(np.clip(2.0 * rf_prob - 1.0, -1.0, 1.0))
 
-    # Fast Reversal Tactical Guard:
-    # If an asset suffers severe short-term momentum deceleration (5d ROC lagging 21d ROC by > 8%),
-    # apply a small exhaustion penalty to avoid the Trailing Momentum Trap.
+    # Fast Reversal Tactical Guard + Institutional Falling-Knife Guard:
+    # 1. Exhaustion penalty when 5d ROC lags 21d ROC by > 8% (avoid Trailing Momentum Trap).
+    # 2. Acceleration bonus ONLY allowed in confirmed uptrends (above SMA50 & positive 21d ROC)
+    #    so dead-cat bounces in crashing assets (e.g. -48% leveraged metals) NEVER get rewarded.
+    # 3. Falling-Knife Guard: smooth trend penalty when trading below SMA50 with negative
+    #    intermediate momentum (prevents macro tilts from pushing downtrending assets into Top-5).
     mom_accel = float(latest_row["mom_accel_5_21"].iloc[0] * 100) if "mom_accel_5_21" in latest_row else 0.0
     rsi_slope = float(latest_row["rsi_slope_3d"].iloc[0] * 100) if "rsi_slope_3d" in latest_row else 0.0
     pct_b_delta = float(latest_row["boll_pct_b_delta"].iloc[0]) if "boll_pct_b_delta" in latest_row else 0.0
+    roc_21 = float(latest_row["roc_21d"].iloc[0] * 100)
+    roc_63 = float(latest_row["roc_63d"].iloc[0] * 100)
+    dist_sma50 = float(latest_row["dist_sma50"].iloc[0] * 100)
 
     if mom_accel < -8.0 and composite_score > 0:
         composite_score = max(0.01, composite_score - 0.08)
-    elif mom_accel > 8.0 and composite_score > 0:
+    elif mom_accel > 8.0 and composite_score > 0 and dist_sma50 > 0.0 and roc_21 > 0.0:
         composite_score = min(1.0, composite_score + 0.05)
 
+    falling_knife_penalty = 0.0
+    if dist_sma50 < 0.0 and (roc_63 < -5.0 or (roc_21 < -3.0 and roc_63 < 0.0)):
+        falling_knife_penalty = min(
+            0.28,
+            0.06 + 0.005 * abs(dist_sma50) + 0.004 * abs(min(0.0, roc_63))
+        )
+        composite_score = float(np.clip(composite_score - falling_knife_penalty, -1.0, 1.0))
+
     # 3. Categorize Trend & Status
-    if rf_prob >= 0.56:
+    if rf_prob >= 0.56 and falling_knife_penalty == 0.0:
         trend = "BULLISH"
-    elif rf_prob <= 0.44:
+    elif rf_prob <= 0.44 or falling_knife_penalty >= 0.14:
         trend = "BEARISH"
     else:
         trend = "NEUTRAL"
@@ -440,9 +454,6 @@ def evaluate_etf_technical(
     else:
         rsi_state = "NEUTRAL"
 
-    roc_21 = float(latest_row["roc_21d"].iloc[0] * 100)
-    roc_63 = float(latest_row["roc_63d"].iloc[0] * 100)
-    dist_sma50 = float(latest_row["dist_sma50"].iloc[0] * 100)
     rel_roc21 = float(latest_row["rel_roc21_vs_world"].iloc[0] * 100)
     boll_bw = float(latest_row["boll_bandwidth"].iloc[0])
 
@@ -457,6 +468,10 @@ def evaluate_etf_technical(
     # 4. Generate Institutional Explainable AI (XAI) Reasons
     reasons = []
     reasons.append(f"Random Forest Alpha Probability: {rf_prob*100:.1f}% ({'Class 1 Outperformer' if pred_class==1 else 'Class 0 Underperformer'})")
+    if falling_knife_penalty > 0.0:
+        reasons.append(
+            f"Falling-Knife Guard: penalized -{falling_knife_penalty:.2f} (price {dist_sma50:.1f}% below SMA50, 63d ROC {roc_63:+.1f}%)"
+        )
 
     if dist_sma50 > 2.0:
         reasons.append(f"Golden Trend: price is +{dist_sma50:.1f}% above 50-day moving average")
