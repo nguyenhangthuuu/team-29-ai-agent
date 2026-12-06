@@ -4,7 +4,8 @@ import time
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-LOGS_DIR = Path("logs")
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+LOGS_DIR = PROJECT_ROOT / "logs"
 LOGS_DIR.mkdir(exist_ok=True)
 AUDIT_LOG_FILE = LOGS_DIR / "qdc_audit_trail.jsonl"
 

@@ -1,238 +1,192 @@
-# ReBel Agentic AI Investment Engine
-### QTEM Data Challenge (QDC) 2026–2027 | Team 29
+# No Fog Finance — ReBel Agentic AI Investment Engine (Production v2.5)
+### QTEM Data Challenge (QDC) Fall 2026 | Team 29 (Track A)
 
 [![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
 [![LangGraph](https://img.shields.io/badge/Orchestration-LangGraph-orange.svg)](https://github.com/langchain-ai/langgraph)
-[![Belfius](https://img.shields.io/badge/Partner-Belfius%20Bank-red.svg)](https://www.belfius.be)
+[![FastAPI](https://img.shields.io/badge/Web%20UI-FastAPI%20Neo--Terminal-009688.svg)](https://fastapi.tiangolo.com/)
+[![Tests](https://img.shields.io/badge/Validation-17%2F17%20Passed-brightgreen.svg)](tests/test_mas_validation.py)
+[![Belfius](https://img.shields.io/badge/Partner-Belfius%20ReBel-red.svg)](https://www.belfius.be)
 [![QuantumBlack](https://img.shields.io/badge/Partner-QuantumBlack%20%7C%20McKinsey-black.svg)](https://www.mckinsey.com/capabilities/quantumblack)
 
 ---
 
-## Executive Summary
+## 1. Overview — Production v2.5 Architecture
 
-This repository contains the end-to-end quantitative codebase developed by **Team 29** for the **QTEM Data Challenge (QDC) Fall 2026 Edition**, co-organized with **Belfius Bank**.
+This repository implements **No Fog Finance (Production v2.5)**, a decoupled, zero-lookahead **Multi-Agent System (MAS)** built by **Team 29** for the **Belfius ReBel × QuantumBlack QTEM Data Challenge (QDC) Fall 2026**. It manages a **€10,000** portfolio across **50 EUR-denominated UCITS ETFs** under official QDC Monday/Thursday rules (`<= 5` orders/session, `T-1 Close` execution, `0%` cash yield) and European **MiFID II** suitability profiles.
 
-The challenge addresses a fundamental inflection point for **ReBel**, Belfius’ digital investment platform.
+### Key Quantitative & Architectural Guarantees
+* **Strict Decoupling (`60% Tech / 40% Quant Macro` + `0% News`):** Portfolio weights are driven exclusively by structured point-in-time hard data (`60%` Walk-Forward Random Forest Technical Alpha trained on `<= T-6` + `40%` Quantitative Macro Indicator from ECB SDMX `EST`/`YC`/`MMSR` +21d lag & FRED/ALFRED). Unstructured central bank PDFs and news live strictly in `src/agents/news_event.py` (`optimizer_weight = 0.0`, HITL-only) with official Fed/ECB PDFs archived locally in `data/central_bank_reports/`.
+* **Continuous Sigmoid Stress Transition:** Replaces brittle `VIX > 22.0` binary cliffs with a smooth $C^\infty$ Sigmoid stress probability blending `VIX/EMA3` and `US HY OAS` + Hysteresis (`RISK_OFF` when $p_{\text{stress}} \ge 0.65$).
+* **Institutional Sizing & Risk Governance (Method A):** Combines **Inverse-Volatility Conviction Sizing (Risk Parity)**, **60-Day Pairwise Correlation Guardrail (`<= 0.75`)** against false diversification, **Anti-Whipsaw Swap Hurdle (`0.10`)**, iterative water-filling, and a **Hard 1-Day 95% Historical VaR Guardrail** (`1.20%` Conservative / `2.00%` Moderate / `3.50%` Aggressive).
+* **Bounded LangGraph Adversarial Critique Loop:** `portfolio_manager_node <-> risk_audit_node` (max `3` iterations) self-corrects any hard violation before presenting orders to the human decision-maker.
+* **Verified Performance (Nov 2026 QDC Mon/Thu Out-of-Sample Backtest, Zero Look-Ahead):** Improved return by `+545 bps` (`-6.42% -> -0.97%`), halved volatility (`39.90% -> 19.14%`, below MSCI World `26.21%`), improved Max Drawdown to `-6.87%` (beating MSCI World `-7.13%`), cut churn by `-58.8%`, and passed **`9/9` (`100%`) `Risk_Approved = True`** with `VaR <= 1.50%` and `MaxCorr <= 0.73`.
 
-Our repo tackles the **Track A (Quantitative AI Engine)** of the challenge. Hereby, we create a state-of-the-art **LangGraph multi-agent pipeline** that autonomously analyzes a universe of 50 UCITS ETFs across technical, macro, and risk dimensions to manage a €10,000 live simulation portfolio while enforcing strict human-in-the-loop governance.
+> **Full Bilingual Architecture Documentation (EN + VI):** See [`docs/MAS_ARCHITECTURE_AND_SYSTEM_AUDIT.md`](docs/MAS_ARCHITECTURE_AND_SYSTEM_AUDIT.md).
 
 ---
 
-## Agentic AI Architecture (QuantumBlack Blueprint)
+## 2. One-Time Setup (For All Teammates)
 
-Following QuantumBlack's reference architecture, we decoupled quantitative computation (deterministic Python tools) from qualitative reasoning and synthesis (LLM agents).
+### Prerequisites
+* **Python 3.11+** (recommended: Python 3.11 – 3.13)
+* **Git** and **VS Code** (with the official Microsoft *Python* and *Jupyter* extensions)
 
-```
-                            ┌────────────────────────┐
-                            │      Data Agent        │ (Deterministic Tool)
-                            │ Ingests 50 ETFs in EUR │  Prices, Returns, Vol, Drawdown
-                            └───────────┬────────────┘
-                                        │
-                       ┌────────────────┴────────────────┐
-                       ▼                                 ▼
-          ┌────────────────────────┐        ┌────────────────────────┐
-          │ Technical Signal Agent │        │   Macro & News Agent   │
-          │ EMA20/SMA50, RSI-14,   │        │ Regime detection, Fed/ │
-          │ 21d Momentum, Bands    │        │ ECB rates, Geopolitics │
-          └────────────┬───────────┘        └────────────┬───────────┘
-                       │                                 │
-                       └────────────────┬────────────────┘
-                                        ▼
-                            ┌────────────────────────┐
-                            │   Risk Manager Agent   │ (Hard Governance Constraints)
-                            │ • Max single asset: 20%│ • Min cash buffer: 5%
-                            │ • Max leveraged: 15%   │ • Leveraged single cap: 8%
-                            └───────────┬────────────┘
-                                        │
-                                        ▼
-                            ┌────────────────────────┐
-                            │ Portfolio Manager Node │ (High-Level Synthesis)
-                            │ Proposes max 5 orders  │  Allocates €10k capital &
-                            │ with structured rationale drafts investment memo
-                            └───────────┬────────────┘
-                                        │
-                                        ▼
-                            ┌────────────────────────┐
-                            │   Human-in-the-Loop    │ (Audit Checkpoint)
-                            │  Interactive Approval  │  [A] Approve | [M] Override | [R] Reject
-                            │  & Submission Logger   │  Saved to logs/qdc_audit_trail.jsonl
-                            └────────────────────────┘
+### Step-by-Step Installation
+```bash
+# 1. Clone the repository and enter the project folder
+git clone <YOUR_REPO_URL>
+cd team-29-ai-agent
+
+# 2. Create and activate a virtual environment
+python3 -m venv .venv
+
+# macOS / Linux:
+source .venv/bin/activate
+
+# Windows (PowerShell):
+# .venv\Scripts\Activate.ps1
+
+# 3. Install dependencies
+pip install --upgrade pip
+pip install -r requirements.txt
+
+# 4. Create your local .env file from the template
+cp .env.example .env
 ```
 
-### Agent Roles & Guardrails
-
-| Agent | Module | Engine Type | Core Functionality |
-| :--- | :--- | :--- | :--- |
-| **Data Agent** | `src/pipeline/` | Pure Python / Pandas | Ingests 3–5 years of daily data for 50 ETFs, converts USD listings to EUR via `EURUSD=X`, computes rolling volatility, drawdowns, and 50x50 asset correlations. |
-| **Technical Agent** | `src/agents/technical.py` | Quantitative Math | Generates composite scores ($-1.0$ to $+1.0$) based on EMA20/SMA50 crossover, Wilder RSI-14, 21d/63d rate of change vs. `WORLD` benchmark, and Bollinger Band breakouts. |
-| **Macro Agent** | `src/orchestration/graph.py` | LLM / Rule-based | Analyzes macroeconomic regimes, interest rate outlooks, and commodity shocks. Supports dual-engine mode (OpenAI LLM when API key is set, deterministic fallback when offline). |
-| **Risk Governor** | `src/agents/risk.py` | Hard Constraints | Enforces strict risk parameters: single ETF limit $\le 20\%$, combined leveraged limit $\le 15\%$, single leveraged limit $\le 8\%$, cash buffer $\ge 5\%$, thematic concentration $\le 35\%$. Generates auto-rebalanced compliant allocations. |
-| **Portfolio Manager** | `src/orchestration/graph.py` | LLM / Synthesis | Selects up to 5 discrete orders (respecting the official QDC trade cap), sizes positions in EUR, and drafts an executive memo justifying every allocation. |
-| **Human Approver** | `src/orchestration/graph.py` | CLI / Interactive HITL | Pauses execution, presents the proposed orders and risk critique to the human team, logs decisions, overrides, and final rationales into an immutable audit trail. |
+### Configuring `.env` (Optional LLM Key — Works 100% Offline Too!)
+Open `.env` and confirm:
+```env
+GEMINI_MODEL=gemini-2.5-flash
+GEMINI_API_KEY=your_gemini_api_key_here   # Optional!
+```
+* **With `GEMINI_API_KEY`:** Uses the verified Gemini failover chain (`gemini-2.5-flash` -> `gemini-2.5-flash-lite` -> `gemini-2.0-flash` -> `gemini-2.0-flash-lite`) for CIO Executive Memos, Advisory Copilot mini-theses, and headline enrichment.
+* **Without an API key (or offline):** The entire MAS, Web UI, Risk Engine, and backtests run seamlessly using **100% deterministic quantitative fallbacks** and verbatim archived Fed/ECB PDF summaries.
 
 ---
 
-## 50 ETF Universe
+## 3. Method 1 — Using the Interactive Local Web UI (Neo-Terminal Cockpit)
 
-The competition universe consists of 50 UCITS ETFs across 20 distinct themes:
-* **Benchmarks & Equities:** `WORLD` (MSCI World), `S&P 500`, `EUROPE 600`, `EURO STOXX 50`, `IBEX 35`, `BEL 20` (Home Market).
-* **Factors & Tech:** `WORLD SMALL CAP`, `WORLD MIN VOL`, `DIVIDEND LEADERS`, `NASDAQ`, `SEMIS`, `CYBERSEC`, `BIOTECH`, `ROBOTICS`, `SPACE`, `QUANTUM`.
-* **Emerging Markets:** `EMMKT`, `CHINA LC`, `INDIA`, `KOREA`, `BRAZIL`, `CHINA A`.
-* **Energy & Commodities:** `WORLD ENERGY`, `OIL & GAS E&P`, `URANIUM`, `CLEAN ENERGY`, `HYDROGEN`, `COPPER MINERS`, `RARE EARTHS`, `GOLD`, `GOLD MINERS`, `SILVER MINERS`.
-* **Fixed Income & Cash:** `HIGHY BOND`, `US TREASURY 20Y`, `GLOBAL AGG BOND`, `EUR GOVT BOND`, `OVERNIGHT CASH`.
-* **Defensive & Digital Assets:** `DEFENSE`, `STAPLES`, `BITCOIN`, `CRYPTO EQUITY`.
-* **Leveraged & Inverse Products (Daily Rebalanced):** `STOXX SHORT (-2x)`, `COPPER LVG (3x)`, `PALLADIUM LVG (2x)`, `NASDAQ 3X (3x)`, `S&P 500 SHORT (-1x)`, `EURO STOXX 2X (2x)`.
+The easiest way to interact with the MAS, inspect macro/risk telemetry, customize orders, and export Belfius QDC order tickets is through the **FastAPI Neo-Terminal Web UI**.
 
-> [!WARNING]
-> **Leveraged Volatility Decay:** Leveraged and inverse ETFs rebalance daily and suffer severe mathematical compounding erosion in choppy markets. The Risk Agent strictly limits holding horizons and position sizing on these assets.
+### Launching the Local Server
+
+**Option A — One-Command Quickstart (macOS / Linux):**
+```bash
+chmod +x start.sh
+./start.sh
+```
+
+**Option B — Direct Uvicorn Launch (Windows / macOS / Linux):**
+```bash
+# Make sure .venv is activated first!
+uvicorn src.api.server:app --host 0.0.0.0 --port 8000 --reload
+```
+
+Then open your browser at: **[http://localhost:8000](http://localhost:8000)**
+
+### How to Interact with the Local UI
+1. **Select MiFID II Risk Profile & Trading Session:** Choose `MODERATE` (default, 18% single cap / 2.00% hard VaR), `CONSERVATIVE` (12% / 1.20% VaR / 0% leverage), or `AGGRESSIVE` (20% / 3.50% VaR) in the control bar.
+2. **Refresh Prices (Before Live Mon/Thu Sessions):** Click **`Refresh Prices`** to pull the latest EUR closing prices (`T-1 Close`) into `data/etf_prices_eur.parquet`.
+3. **Run Multi-Agent Allocation (`MANDATE` Mode):** Click **`Run Multi-Agent Allocation`** to execute the full LangGraph pipeline (`Data -> Technical RF -> Macro Indicator -> Risk -> Portfolio Manager <-> Risk Audit Loop`).
+4. **Inspect the Production v2.5 Telemetry Strip:** Immediately verify:
+   * **Optimizer Blend & Sizing:** `60% Tech / 40% Macro` (`Inv-Vol Risk Parity · Hurdle 0.10`),
+   * **Sigmoid Stress Prob:** Continuous stress probability (`0–100%`) + regime badge,
+   * **Hard 1D 95% VaR (Method A):** Actual VaR vs. profile hard limit (`-2.00%` Moderate) + Ex-Ante Vol,
+   * **60d Max Pairwise Corr:** Verifies no false diversification (`<= 0.75` cap),
+   * **LangGraph Risk Critique:** Number of adversarial revision loops (`0–3`) and `0.0%` News HITL weight.
+5. **Explore the 5 Terminal Tabs:**
+   * **Tab 1 — Order Blotter:** Review Top-5 `SELL`-then-`BUY` orders, conviction scores, 30-day sparklines, and rationales. Click **`Switch to Advisory Copilot`** to enter **`ADVISE` mode** where you can manually select up to 5 custom `BUY`/`SELL` orders, inspect AI Mini-Theses, and audit overrides via `RiskManager.validate_user_override()`.
+   * **Tab 2 — 50 ETF Universe Metrics:** Filter/sort all 50 UCITS ETFs by CAGR, Volatility, Max Drawdown, Sharpe, and 6M Momentum.
+   * **Tab 3 — Macro Policy & Central Banks:** Inspect the **40% Quantitative Hard Rates & 10 Smooth Asset-Class Tilts** (ECB €STR/YC, FRED/ALFRED US rates/HY OAS, MMSR OIS +21d) separately from the **0% HITL Archived Official Fed & ECB PDF Summaries** and Policy–Market Divergence alerts.
+   * **Tab 4 — 5-Day Intelligence Stream:** Browse audited headlines with source links (HITL context only).
+   * **Tab 5 — Execution Blotter & Ledger:** Track live positions, mark-to-market NAV, cash balance, and trade history.
+6. **Export & Execute:** Click **`Belfius Ticket`** to copy/export exact ISINs, exchanges, `T-1` close prices, EUR amounts, and fractional units for the QDC submission form, then click **`Execute Orders at Previous Close`** to record the trade in the local ledger.
 
 ---
 
-## Repository Structure
+## 4. Method 2 — Using VS Code & Terminal (CLI, Tests & Notebooks)
+
+### A. Setting Up VS Code
+1. Open the repository folder in VS Code:
+   ```bash
+   code team-29-ai-agent
+   ```
+2. Select the project virtual environment as your Python interpreter:
+   * Press `Cmd+Shift+P` (macOS) or `Ctrl+Shift+P` (Windows/Linux) → type **`Python: Select Interpreter`** → select **`./.venv/bin/python`** (or `.\.venv\Scripts\python.exe` on Windows).
+3. Open an integrated terminal (`Ctrl+\``) — VS Code will automatically activate `.venv`.
+
+### B. Essential Terminal Commands
+
+| Task | Command | Notes |
+| :--- | :--- | :--- |
+| **Run Interactive CLI HITL Pipeline** | `python run_mas.py` | Runs the full LangGraph pipeline in terminal with interactive `[A]pprove / [M]odify / [R]eject` prompts and logs to `logs/qdc_audit_trail.jsonl`. |
+| **Run All 17 Automated Verification Tests** | `python tests/test_mas_validation.py` | Runs offline in ~5 seconds (zero API keys needed). Also compatible with `pytest tests/test_mas_validation.py -v`. |
+| **Refresh 50-ETF EUR Market Data** | `python -m src.pipeline.data_loader` | Downloads latest Yahoo Finance EUR-converted prices & returns into `data/`. |
+| **Test Quantitative Macro Agent Standalone** | `python -m src.agents.macro_indicator` | Prints ECB/FRED/ALFRED rates, Sigmoid `stress_probability`, and 10 smooth tilts. |
+| **Test Qualitative News & PDF Archive Agent** | `python -m src.agents.news_event` | Syncs/reads archived Fed & ECB PDFs (`optimizer_weight = 0.0`) and prints Redline Diff + HITL alerts. |
+| **Test Portfolio Manager Standalone** | `python -m src.agents.portfolio` | Runs 60/40 Inv-Vol Risk Parity sizing + RiskManager audit on current data. |
+| **Launch Web UI Server from Terminal** | `uvicorn src.api.server:app --reload --port 8000` | Serves the Neo-Terminal UI at `http://localhost:8000` with live auto-reload. |
+
+### C. Running Jupyter Notebooks in VS Code
+Open any notebook under `notebooks/`, click **Select Kernel** (top-right in VS Code) → choose **`.venv`**, and click **Run All**:
+1. [`notebooks/01_etf_universe_eda.ipynb`](notebooks/01_etf_universe_eda.ipynb) — 50 UCITS ETF universe EDA, risk/return map, and correlation analysis.
+2. [`notebooks/02_technical_ml_experiment.ipynb`](notebooks/02_technical_ml_experiment.ipynb) — Purged 4-Fold Cross-Validation ML Tournament (Random Forest vs. XGBoost vs. CatBoost vs. Rule Baseline) & TreeSHAP explainability.
+3. [`notebooks/03_november_2026_mas_backtest.ipynb`](notebooks/03_november_2026_mas_backtest.ipynb) — Full QDC Monday/Thursday November 2026 zero-lookahead backtest (Production v2.5) with 9/9 session RF (`<= T-6`), `Risk_Approved`, `VaR_95`, and `Max_Corr_60d` audits.
+
+---
+
+## 5. Repository Structure
 
 ```text
 team-29-ai-agent/
-├── data/                                 # Cleaned Parquet & CSV price files (Git-ignored)
-│   ├── etf_prices_eur.parquet            # 3-year normalized EUR price series for 50 ETFs
-│   ├── etf_returns.parquet               # Daily return matrix
-│   ├── etf_volatility.parquet            # 60-day rolling annualized volatility
-│   └── etf_correlation_matrix.csv        # 50x50 cross-asset correlation matrix
-├── logs/                                 # Audit trails & prompt logs (Git-ignored)
-│   └── qdc_audit_trail.jsonl             # Immutable JSONL log of all agent runs & human decisions
-├── notebooks/                            # Exploratory data analysis & backtesting
-├── src/                                  # Core Python source package
-│   ├── pipeline/                         # Task 1: Data Ingestion & Features
-│   │   ├── __init__.py
-│   │   ├── etf_universe.py               # 50 ETF metadata, ISINs, and Yahoo symbols
-│   │   └── data_loader.py                # Download, FX conversion, and quant feature engine
-│   ├── agents/                           # Task 2: Deterministic Quant & Risk Agents
-│   │   ├── __init__.py
-│   │   ├── technical.py                  # Trend, RSI, Momentum, and Breakout scoring
-│   │   └── risk.py                       # Risk limits, concentration caps, and auto-rebalancer
-│   └── orchestration/                    # Task 3: LangGraph Multi-Agent Engine
-│       ├── __init__.py
-│       ├── state.py                      # Pydantic schemas and AgentState TypedDict
-│       ├── graph.py                      # LangGraph state machine & interactive HITL runner
-│       └── logger.py                     # Structured JSONL event logger
-├── .env.example                          # Environment variable template
-├── .gitignore                            # Protects secrets, large datasets, and logs
-├── README.md                             # Project documentation
-└── requirements.txt                      # Frozen Python dependencies
+├── src/
+│   ├── agents/
+│   │   ├── technical.py              # 20-feature Walk-Forward Random Forest Alpha + Fast Reversal Guard
+│   │   ├── macro_indicator.py        # 100% hard-data ECB/FRED/ALFRED/MMSR + Sigmoid Stress + 10 Smooth Tilts
+│   │   ├── news_event.py             # HITL-only (0% weight) Fed/ECB PDF archive + Redline Diff + Divergence alerts
+│   │   ├── macro.py                  # Backward-compatible Macro facade combining quant + HITL layers
+│   │   ├── portfolio.py              # 60/40 synthesis, 60d Corr Cap (0.75), Inv-Vol Risk Parity, Net Transition (<=5 orders)
+│   │   ├── risk.py                   # MiFID II profiles, Method A Hard VaR Guardrail, Water-Filling, HITL override audit
+│   │   ├── advisory_copilot.py       # Mode Advise 3-sentence quantitative mini-thesis generator
+│   │   └── human_loop.py             # CLI HITL approval & override controls
+│   ├── orchestration/
+│   │   ├── graph.py                  # LangGraph StateGraph with bounded Risk Critique Loop (max 3 iters)
+│   │   ├── state.py                  # Typed AgentState & Pydantic OrderItem / PortfolioProposal schemas
+│   │   └── logger.py                 # PROJECT_ROOT-anchored JSONL audit logger
+│   ├── pipeline/
+│   │   ├── etf_universe.py           # 50 EUR ETF metadata (ISIN, theme, leverage, ACC/DIST)
+│   │   ├── data_loader.py            # FX-adjusted EUR price/return/vol downloader
+│   │   ├── simulation_engine.py      # Causal T vs T-1 Close simulation clock
+│   │   ├── portfolio_ledger.py       # Mark-to-market accounting & trade blotter
+│   │   ├── llm_router.py             # Gemini 2.5/2.0 Flash failover chain + deterministic offline fallback
+│   │   ├── ex_dividend.py            # QDC FAQ Q11 Distributing (DIST) ETF ex-dividend risk monitor
+│   │   └── etf_stats.py              # 50-ETF trailing performance metrics
+│   ├── api/server.py                 # FastAPI backend serving Production v2.5 telemetry & order endpoints
+│   └── web/index.html                # Belfius ReBel Neo-Terminal Interactive Web UI
+├── tests/
+│   └── test_mas_validation.py        # 17 automated Layer-1 contract, risk, macro & LangGraph tests
+├── notebooks/                        # EDA (01), ML Tournament (02), Nov 2026 QDC Backtest (03)
+├── docs/
+│   └── MAS_ARCHITECTURE_AND_SYSTEM_AUDIT.md  # Full Bilingual Architecture & Audit Spec (EN + VI)
+├── data/                             # Cached parquets & archived official Fed/ECB PDFs
+├── reports/                          # Exported backtest CSV logs, ALFRED audits & charts
+├── logs/                             # Immutable JSONL audit trail (qdc_audit_trail.jsonl)
+├── run_mas.py                        # Terminal CLI entrypoint
+├── start.sh                          # One-command macOS/Linux UI launcher
+├── .env.example                      # Safe environment variable template
+└── requirements.txt                  # Python dependencies
 ```
 
 ---
 
-## Quickstart Guide
+## 6. Troubleshooting for Teammates
 
-### 1. Prerequisites & Environment Setup
-Clone this repository and create a Python virtual environment:
-
-```bash
-# Navigate to the project directory
-cd team-29-ai-agent
-
-# Create and activate virtual environment
-python3 -m venv .venv
-source .venv/bin/activate
-
-# Install dependencies
-pip install -r requirements.txt
-```
-
-### 2. Configure Environment Variables (Optional)
-Copy `.env.example` to `.env`:
-
-```bash
-cp .env.example .env
-```
-> **Note on LLM API Keys:**
-> Adding a `GEMINI_API_KEY` is **completely optional**. If left blank, the pipeline automatically falls back to our **100% free, deterministic Loughran-McDonald NLP financial lexicon ($0.00 cost)** without errors.
-
-### 3. Launch the Interactive Neo-Terminal Dashboard
-You can start the entire web trading desk with one command:
-
-```bash
-bash start.sh
-```
-Or manually:
-```bash
-uvicorn src.api.server:app --host 0.0.0.0 --port 8000 --reload
-```
-Then navigate to **`http://localhost:8000`** in your web browser.
-
-### 3. Step 1: Run the Data Pipeline
-Downloads 3 years of daily data for all 50 ETFs, converts prices to EUR, and computes returns, volatility, drawdowns, and correlations:
-
-```bash
-python -m src.pipeline.data_loader
-```
-*Output: Saves Parquet and CSV files into `./data/`.*
-
-### 4. Step 2: Test Technical & Risk Agents
-Computes technical momentum scores and tests risk guardrails:
-
-```bash
-python -c "
-import pandas as pd
-from src.agents.technical import evaluate_all_etfs
-from src.agents.risk import RiskManager
-
-prices = pd.read_parquet('data/etf_prices_eur.parquet')
-signals = evaluate_all_etfs(prices)
-print('Top 3 Bullish:', sorted(signals.values(), key=lambda s: s.composite_score, reverse=True)[:3])
-"
-```
-
-### 5. Step 3: Run the Full Multi-Agent Graph with HITL 
-Executes the full pipeline and prompts for human approval in your terminal:
-
-```bash
-python -m src.orchestration.graph
-```
-
-```text
-======================================================================
-🤖 REBEL AGENTIC TRADER — HUMAN-IN-THE-LOOP APPROVAL CHECKPOINT
-======================================================================
-Trading Date: 2026-11-13 | Total Capital: €10,000.00
-
---- EXECUTIVE INVESTMENT MEMO ---
-Investment Committee Proposal for 2026-11-13:
-Macro Environment: Modest growth with disinflation. European blue chips and defensive healthcare lead...
-Strategy: Deploy €10,000.00 into 5 top-ranked momentum & defensive leaders (EUROPE 600, DIVIDEND LEADERS, BIOTECH, HEALTH CARE, DEFENSE). Retain 10.0% cash buffer.
-
---- PROPOSED TRADING ORDERS (MAX 5) ---
-  [1] BUY EUROPE 600       | Weight: 18.0% | Amount: €1,800.00
-  [2] BUY DIVIDEND LEADERS | Weight: 18.0% | Amount: €1,800.00
-  [3] BUY BIOTECH          | Weight: 18.0% | Amount: €1,800.00
-  [4] BUY HEALTH CARE      | Weight: 18.0% | Amount: €1,800.00
-  [5] BUY DEFENSE          | Weight: 18.0% | Amount: €1,800.00
-
---- RISK AUDIT REPORT: ✅ PASSED: Portfolio satisfies all constraints ---
-Cash Reserve: 10.0% (Min: 5.0%) | Leveraged Exposure: 0.0% (Max: 15.0%)
-
-Enter Action: [A] Approve Orders | [M] Modify Notes | [R] Reject: 
-```
+* **`ModuleNotFoundError: No module named 'src'`:** Run commands from inside the `team-29-ai-agent/` directory, or prefix with `PYTHONPATH=.` (e.g., `PYTHONPATH=. python tests/test_mas_validation.py`).
+* **Port `8000` already in use:** Run `uvicorn src.api.server:app --port 8001 --reload` and open `http://localhost:8001`.
+* **Stale `GEMINI_MODEL=gemini-3.5-flash` in old `.env`:** Update `.env` to `GEMINI_MODEL=gemini-2.5-flash` (Production v2.5 also auto-sanitizes `gemini-3.*` placeholders at runtime).
+* **Running completely offline (no internet / no API keys):** Cached market parquets (`data/*.parquet`) and archived Fed/ECB PDFs (`data/central_bank_reports/`) are bundled locally, so both `python tests/test_mas_validation.py` and the Web UI work offline without errors.
 
 ---
 
-## Key Competition Milestones
-
-| Date | Milestone | Deliverable / Focus |
-| :--- | :--- | :--- |
-| **Oct 12, 2026** | **QDC Kick-off** | Challenge introduced by QTEM, Belfius, and QuantumBlack. |
-| **Nov 22, 2026** | **Mid-Term Report Delivery** | 8-page PDF report covering research question, data pipeline, and initial AI architecture. |
-| **Dec 7–23, 2026** | **Live Trading Window** | 5 fixed submission dates (Dec 7, 10, 14, 17, 21) via official Belfius form. |
-| **Jan 16, 2027** | **Final Delivery** | 25-page main report, 15-slide pitch deck, executive summary, code repository, and trade audit logs. |
-| **Spring 2027** | **Professor Oral Defense** | Individual virtual technical Q&A with academic professors. |
-| **Oct 2027** | **QTEM Annual Event Final** | Top 2 finalist teams present to corporate executives and grand jury. |
-
----
-
-## Responsible AI & Governance
-
-In compliance with QTEM academic standards and Belfius AM policies:
-1. **No Unsupervised Trading:** AI agents generate proposals; human team members must sign off on every transaction.
-2. **Deterministic Grounding:** Financial calculations (drawdowns, returns, volatilities) are computed by mathematical libraries, preventing LLM arithmetic hallucination.
-3. **Cost Optimization:** Using small, efficient models for data extraction and high-reasoning models only for executive synthesis, tracking token usage per trade in compliance with commercial feasibility expectations.
-4. **Audit Trail:** Every agent prompt, response, risk critique, and human override is immutably recorded in `logs/qdc_audit_trail.jsonl`.
+*Built with precision by **Team 29 (No Fog Finance)** — QTEM Data Challenge Fall 2026.*

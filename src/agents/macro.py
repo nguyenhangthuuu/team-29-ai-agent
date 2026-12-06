@@ -158,8 +158,9 @@ def analyze_central_bank_text(text: str) -> Dict[str, float]:
 # 2. AUTOMATED CENTRAL BANK RSS SCRAPERS (FED & ECB AUTO-UPDATE)
 # =====================================================================
 
-FED_CACHE_FILE = Path("data/central_bank_cache.json")
-ECB_CACHE_FILE = Path("data/ecb_central_bank_cache.json")
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+FED_CACHE_FILE = PROJECT_ROOT / "data" / "central_bank_cache.json"
+ECB_CACHE_FILE = PROJECT_ROOT / "data" / "ecb_central_bank_cache.json"
 
 def _is_pub_date_after_reference(pub_date_str: str, reference_date: Optional[str]) -> bool:
     """Returns True if pub_date_str is strictly after reference_date (anti-lookahead guard)."""
@@ -399,7 +400,7 @@ def fetch_live_ecb_communication(reference_date: Optional[str] = None) -> Dict[s
 # 3. LIVE HEADLINE SCRAPER STREAM (SOURCES A, B, AND C ONLY)
 # =====================================================================
 
-HEADLINES_CACHE_FILE = Path("data/news_headlines_cache.json")
+HEADLINES_CACHE_FILE = PROJECT_ROOT / "data" / "news_headlines_cache.json"
 
 def parse_timeframe_window(
     reference_date_str: Optional[str] = None,
@@ -589,7 +590,7 @@ def fetch_live_headlines(
     # If collected headlines are fewer than 15 (e.g. backtesting date or offline),
     # first check persistent audit log for historical items in [start_dt, end_dt]
     if len(raw_headlines) < 15:
-        audit_log_path = Path("logs/news_headlines_audit.jsonl")
+        audit_log_path = PROJECT_ROOT / "logs" / "news_headlines_audit.jsonl"
         if audit_log_path.exists():
             try:
                 with open(audit_log_path, "r", encoding="utf-8") as f_log:
@@ -670,7 +671,7 @@ def fetch_live_headlines(
                 json.dump(cache_payload, f, indent=2)
 
             # Append to persistent JSONL audit trail
-            audit_log_path = Path("logs/news_headlines_audit.jsonl")
+            audit_log_path = PROJECT_ROOT / "logs" / "news_headlines_audit.jsonl"
             audit_log_path.parent.mkdir(parents=True, exist_ok=True)
             with open(audit_log_path, "a", encoding="utf-8") as f_log:
                 for h in cache_payload["headlines"]:
@@ -789,7 +790,7 @@ class HeadlineStreamAnalysis(BaseModel):
 class MacroBriefing(BaseModel):
     trading_date: str
     macro_regime: str = Field(..., description="RISK_ON, HAWKISH_REPRICING, STAGFLATION, RISK_OFF, or NEUTRAL")
-    recommended_macro_weight: float = Field(0.15, ge=0.0, le=0.50, description="Dynamic macro conviction weight: 0.15 normal -> 0.25 stressed")
+    recommended_macro_weight: float = Field(0.40, ge=0.0, le=0.50, description="Production optimizer weight: 0.40 (60% Tech / 40% Macro Smooth Tilts)")
     market_sentiment_score: float = Field(..., ge=-1.0, le=1.0)
     fed_hawkish_dovish_score: float = Field(..., ge=-1.0, le=1.0, description="HITL Reference: Fed Apel-Grimaldi Index / Tone Shift")
     fed_uncertainty_score: float = Field(..., description="HITL Reference: Fed Loughran-McDonald Uncertainty %")

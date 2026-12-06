@@ -22,6 +22,9 @@ import pandas as pd
 from pydantic import BaseModel, Field
 from src.pipeline.etf_universe import ETF_UNIVERSE, ETFMeta
 
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_RETURNS_PARQUET = str(PROJECT_ROOT / "data" / "etf_returns.parquet")
+
 RISK_PROFILES: Dict[str, Dict[str, float]] = {
     "CONSERVATIVE": {
         "max_single_weight": 0.12,
@@ -78,18 +81,21 @@ class RiskManager:
     def __init__(
         self,
         risk_profile: str = "MODERATE",
-        returns_parquet_path: str = "data/etf_returns.parquet"
+        returns_parquet_path: Optional[str] = None
     ):
         self.risk_profile = risk_profile.upper() if risk_profile.upper() in RISK_PROFILES else "MODERATE"
         self._apply_profile_parameters(self.risk_profile)
         self.max_daily_orders: int = 5
         self.meta_map: Dict[str, ETFMeta] = {etf.ticker: etf for etf in ETF_UNIVERSE}
 
-        # Load returns matrix for VaR and volatility calculation if present
+        # Resolve returns matrix anchored to PROJECT_ROOT (immune to working-directory changes)
+        resolved_path = returns_parquet_path or DEFAULT_RETURNS_PARQUET
+        if not os.path.exists(resolved_path) and os.path.exists(DEFAULT_RETURNS_PARQUET):
+            resolved_path = DEFAULT_RETURNS_PARQUET
         self.returns_df: Optional[pd.DataFrame] = None
-        if os.path.exists(returns_parquet_path):
+        if os.path.exists(resolved_path):
             try:
-                rdf = pd.read_parquet(returns_parquet_path)
+                rdf = pd.read_parquet(resolved_path)
                 if not isinstance(rdf.index, pd.DatetimeIndex):
                     rdf.index = pd.to_datetime(rdf.index)
                 self.returns_df = rdf.sort_index()
@@ -209,6 +215,26 @@ class RiskManager:
         # 7. Quantitative Tail Risk (Volatility, Historical VaR & CVaR — strictly <= as_of_date)
         port_vol, var_95, cvar_95 = self.compute_portfolio_var(clean_weights, as_of_date=as_of_date)
 
+        # 7b. Hidden Correlation Advisory (False Diversification Check — strictly <= as_of_date)
+        if len(clean_weights) >= 2 and self.returns_df is not None:
+            corr_df = self.get_correlation_matrix(list(clean_weights.keys()), as_of_date=as_of_date, window=60)
+            if not corr_df.empty:
+                tkrs_c = list(corr_df.columns)
+                for idx_i in range(len(tkrs_c)):
+                    for idx_j in range(idx_i + 1, len(tkrs_c)):
+                        val_r = corr_df.iloc[idx_i, idx_j]
+                        if pd.notna(val_r) and float(val_r) > 0.80:
+                            warnings.append(
+                                f"High Correlation Advisory (False Diversification): {tkrs_c[idx_i]} & {tkrs_c[idx_j]} "
+                                f"have 60d correlation {float(val_r):.2f} (> 0.80)."
+                            )
+
+        # Method A: max_var_target is a HARD guardrail; max_volatility_target remains a soft advisory warning
+        if var_95 < 0 and abs(var_95) > (self.max_var_target + 0.01):
+            violations.append(
+                f"Tail Risk (VaR) Breach: 1-Day 95% Historical VaR is {var_95:.2f}%, exceeding -{self.max_var_target:.2f}% hard limit ({self.risk_profile})."
+            )
+
         if port_vol > self.max_volatility_target:
             warnings.append(
                 f"Elevated Volatility: Portfolio annualized vol is {port_vol:.1f}%, exceeding target of {self.max_volatility_target:.1f}% for {self.risk_profile} profile."
@@ -216,10 +242,15 @@ class RiskManager:
 
         is_approved = len(violations) == 0
 
-        # 8. Auto-Rebalance to Limits (Projection onto Compliant Polytope incl. Theme Cap)
+        # 8. Auto-Rebalance to Limits (Projection onto Compliant Polytope incl. Theme Cap & Hard VaR Scaling)
         max_h = self.max_daily_orders if order_count is None else None
         adjusted_weights = (
-            self.auto_rebalance_to_limits(clean_weights, max_holdings=max_h)
+            self.auto_rebalance_to_limits(
+                clean_weights,
+                max_holdings=max_h,
+                as_of_date=as_of_date,
+                enforce_var_limit=True,
+            )
             if not is_approved
             else clean_weights
         )
@@ -248,14 +279,16 @@ class RiskManager:
 
     def validate_user_override(
         self,
-        manual_weights: Dict[str, float]
+        manual_weights: Dict[str, float],
+        order_count: Optional[int] = None,
+        as_of_date: Optional[str] = None,
     ) -> Tuple[bool, List[str], Dict[str, float]]:
         """
         Audits client manual modifications in ADVISE mode.
-        Ensures client overrides do not breach hard QDC legal boundaries.
-        Returns (is_legal, violation_messages, compliant_weights).
+        Ensures client overrides do not breach hard QDC / MiFID II boundaries.
+        Forwards `order_count` (actual trades submitted today) and `as_of_date` (anti-lookahead).
         """
-        eval_res = self.evaluate_portfolio(manual_weights)
+        eval_res = self.evaluate_portfolio(manual_weights, order_count=order_count, as_of_date=as_of_date)
         if eval_res.is_approved:
             return True, [], eval_res.adjusted_weights
         return False, eval_res.violations, eval_res.adjusted_weights
@@ -263,14 +296,21 @@ class RiskManager:
     def auto_rebalance_to_limits(
         self,
         raw_weights: Dict[str, float],
-        max_holdings: Optional[int] = 5
+        max_holdings: Optional[int] = 5,
+        redistribute_surplus: bool = True,
+        as_of_date: Optional[str] = None,
+        enforce_var_limit: bool = True,
     ) -> Dict[str, float]:
         """
         Projects non-compliant weights onto the MiFID II / QDC compliant polytope:
           1. Optionally truncates to top `max_holdings` assets (for fresh single-day deployment).
           2. Clamps single-asset, single-leveraged, and combined leveraged limits.
           3. Clamps thematic concentration limits (`max_theme_weight`: 25% Conservative / 35% Mod & Agg).
-          4. Scales total invested weight to preserve required `min_cash_buffer`.
+          4. Water-filling redistribution: if capping freed investable capital below `max_investable`,
+             redistributes surplus proportionally across uncapped assets respecting all single/theme/lev caps.
+          5. Scales total invested weight down if > `max_investable` to preserve `min_cash_buffer`.
+          6. Hard VaR De-Risking (Method A): if 1-day 95% Historical VaR breaches `max_var_target`,
+             proportionally scales risky weights (`k = max_var_target / actual_var`) and moves excess to Cash.
         """
         if not raw_weights:
             return {}
@@ -310,15 +350,131 @@ class RiskManager:
                 for t in tkrs:
                     capped_weights[t] *= t_scale
 
-        # 4. Scale total invested to respect cash buffer
+        # 4. Iterative Water-Filling Redistribution (prevents dead cash leakage when leveraged/theme caps bind)
         max_investable = 1.0 - self.min_cash_buffer
+        if redistribute_surplus:
+            for _ in range(10):
+                surplus = max_investable - sum(capped_weights.values())
+                if surplus <= 1e-4:
+                    break
+                cur_lev_total = sum(
+                    w for t, w in capped_weights.items()
+                    if (self.meta_map.get(t) is not None and self.meta_map[t].is_leveraged_or_short)
+                )
+                theme_totals: Dict[str, float] = {}
+                for t, w in capped_weights.items():
+                    th = self.meta_map[t].theme if t in self.meta_map else "Other"
+                    theme_totals[th] = theme_totals.get(th, 0.0) + w
+
+                headrooms: Dict[str, float] = {}
+                for t, w in capped_weights.items():
+                    if w <= 1e-6:
+                        continue
+                    meta = self.meta_map.get(t)
+                    is_lev = meta.is_leveraged_or_short if meta else False
+                    th = meta.theme if meta else "Other"
+                    single_hr = (self.max_single_leveraged if is_lev else self.max_single_weight) - w
+                    theme_hr = self.max_theme_weight - theme_totals.get(th, 0.0)
+                    lev_hr = (self.max_leveraged_total - cur_lev_total) if is_lev else 1.0
+                    hr = max(0.0, min(single_hr, theme_hr, lev_hr))
+                    if hr > 1e-5:
+                        headrooms[t] = hr
+
+                if not headrooms:
+                    break
+                total_w_elig = sum(capped_weights[t] for t in headrooms)
+                if total_w_elig <= 1e-9:
+                    break
+                added_any = 0.0
+                for t, hr in headrooms.items():
+                    share = surplus * (capped_weights[t] / total_w_elig)
+                    add = min(hr, share)
+                    capped_weights[t] += add
+                    added_any += add
+                if added_any <= 1e-5:
+                    break
+
+        # 5. Scale total invested to respect cash buffer
         current_invested = sum(capped_weights.values())
 
         if current_invested > max_investable:
             scale = max_investable / (current_invested + 1e-9)
             capped_weights = {k: v * scale for k, v in capped_weights.items()}
 
+        # 6. Hard VaR De-Risking (Method A): proportionally scale risky exposure into Cash if VaR breaches target
+        if enforce_var_limit and capped_weights and self.returns_df is not None and self.max_var_target > 0:
+            for _ in range(3):
+                _, cur_var, _ = self.compute_portfolio_var(capped_weights, as_of_date=as_of_date)
+                if cur_var < 0 and abs(cur_var) > (self.max_var_target + 0.005):
+                    var_scale = (self.max_var_target * 0.985) / (abs(cur_var) + 1e-9)
+                    var_scale = max(0.0, min(1.0, var_scale))
+                    capped_weights = {k: v * var_scale for k, v in capped_weights.items()}
+                else:
+                    break
+
         return {k: round(v, 4) for k, v in capped_weights.items() if v > 0.001}
+
+    def get_asset_volatilities(
+        self,
+        tickers: List[str],
+        as_of_date: Optional[str] = None,
+        window: int = 60,
+        floor: float = 0.08,
+        default_vol: float = 0.20,
+    ) -> Dict[str, float]:
+        """
+        Computes strictly point-in-time (`<= as_of_date`) rolling annualized volatility (decimal, e.g. 0.25 = 25%)
+        over the trailing `window` trading sessions for Inverse-Volatility Conviction Sizing (Risk Parity).
+        Applies `floor` (default 8% ann.) so ultra-low-vol cash ETFs do not explode inverse-vol ratios.
+        """
+        vols: Dict[str, float] = {}
+        if self.returns_df is None or not tickers:
+            return {t: default_vol for t in tickers}
+
+        rdf = self.returns_df.loc[:as_of_date] if as_of_date else self.returns_df
+        if rdf.empty:
+            return {t: default_vol for t in tickers}
+
+        for t in tickers:
+            if t not in rdf.columns:
+                vols[t] = default_vol
+                continue
+            s = rdf[t].dropna().tail(window)
+            if len(s) < 15:
+                vols[t] = default_vol
+                continue
+            ann_vol = float(s.std() * np.sqrt(252))
+            if not np.isfinite(ann_vol) or ann_vol <= 0:
+                vols[t] = default_vol
+            else:
+                vols[t] = max(floor, ann_vol)
+        return vols
+
+    def get_correlation_matrix(
+        self,
+        tickers: List[str],
+        as_of_date: Optional[str] = None,
+        window: int = 60,
+    ) -> pd.DataFrame:
+        """
+        Computes strictly point-in-time (`<= as_of_date`) trailing `window`-day return correlation matrix
+        to prevent False Diversification across superficially distinct themes (Flaw #3 Fix).
+        """
+        if self.returns_df is None or len(tickers) < 2:
+            return pd.DataFrame()
+
+        rdf = self.returns_df.loc[:as_of_date] if as_of_date else self.returns_df
+        if rdf.empty:
+            return pd.DataFrame()
+
+        avail = [t for t in dict.fromkeys(tickers) if t in rdf.columns]
+        if len(avail) < 2:
+            return pd.DataFrame()
+
+        sub = rdf[avail].tail(window)
+        if len(sub) < 20:
+            return pd.DataFrame()
+        return sub.corr(min_periods=20)
 
     def compute_portfolio_var(
         self,

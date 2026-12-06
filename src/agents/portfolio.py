@@ -293,7 +293,7 @@ class PortfolioManagerAgent:
         if macro_weight_override is not None:
             w_macro = float(np.clip(macro_weight_override, 0.0, 1.0))
         else:
-            w_macro = float(np.clip(getattr(macro_briefing, "recommended_macro_weight", 0.15), 0.0, 0.50))
+            w_macro = float(np.clip(getattr(macro_briefing, "recommended_macro_weight", 0.40), 0.0, 0.50))
         w_tech = 1.0 - w_macro
 
         convictions = {}
@@ -356,16 +356,17 @@ class PortfolioManagerAgent:
         current_holdings: Optional[Dict[str, Any]] = None,
         as_of_date: Optional[str] = None,
         macro_weight_override: Optional[float] = None,
-        enable_regime_budgeting: bool = True,
+        enable_regime_budgeting: bool = False,
+        lock_leverage_in_stress: bool = True,
         skip_llm_memo: bool = False,
     ) -> Tuple[PortfolioProposal, RiskEvaluation]:
         """
         Main decision engine for the Portfolio Manager Agent with 5-Order Net Rebalancing.
-        - Integrates Quantitative Macro Indicator Agent via:
-            (1) Regime Risk Budgeting (cash/XEON buffer, leverage gate, regime-matched defensive pool)
-            (2) Dynamic Conviction Weight (85/15 normal -> 75/25 stressed / rate-shock)
-            (3) 10 Asset-Class Tilts (separating Govt Bonds, HY Credit, Money Market, Defensive Equities)
-        - Qualitative News & Policy Agent has strictly 0% weight here (HITL advisory only).
+        Production Default (Empirically Validated #1 in 2024-2026 Zero-Lookahead Backtest):
+          - 60% Technical Walk-Forward RF / 40% Pure Quantitative Macro Smooth Tilts (10 Asset Clusters).
+          - Keeps exact MiFID II `min_cash_buffer` (no hard VIX idle-cash whipsaw; enable_regime_budgeting=False).
+          - Preserves Volatility Drag Guard (locks 2x/3x leveraged ETFs during RISK_OFF / STAGFLATION).
+          - Qualitative News & Policy Agent has strictly 0% weight here (HITL advisory only).
         """
         eval_as_of = as_of_date or trading_date
         clean_profile = risk_profile.upper() if risk_profile.upper() in ["CONSERVATIVE", "MODERATE", "AGGRESSIVE"] else "MODERATE"
@@ -384,9 +385,11 @@ class PortfolioManagerAgent:
             boosted_tickers=boosted_tickers,
             macro_weight_override=macro_weight_override,
         )
-        regime = macro_briefing.macro_regime if enable_regime_budgeting else "NEUTRAL"
+        raw_regime = macro_briefing.macro_regime
+        regime = raw_regime if enable_regime_budgeting else "NEUTRAL"
 
-        # 2. Determine Dynamic Target Cash Buffer & Leverage Gate (Regime Risk Budgeting)
+        # 2. Target Cash Buffer & Volatility Drag Guard (Cheng & Madhavan, 2009)
+        stress_leverage_lock = lock_leverage_in_stress and (raw_regime in ["RISK_OFF", "STAGFLATION"])
         if clean_profile == "CONSERVATIVE":
             base_cash = 0.20  # Matches RiskManager min_cash_buffer = 20%
             if enable_regime_budgeting and regime in ["RISK_OFF", "STAGFLATION"]:
@@ -397,9 +400,7 @@ class PortfolioManagerAgent:
             base_cash = 0.05  # Matches RiskManager min_cash_buffer = 5%
             if enable_regime_budgeting and regime in ["RISK_OFF", "STAGFLATION"]:
                 base_cash = 0.10
-            allow_leveraged = (not avoid_leveraged_arg) and (
-                (not enable_regime_budgeting) or (regime not in ["RISK_OFF", "STAGFLATION"])
-            )
+            allow_leveraged = (not avoid_leveraged_arg) and (not stress_leverage_lock)
             max_single_cap = self.risk_manager.max_single_weight
         else:  # MODERATE
             base_cash = 0.10  # Matches RiskManager min_cash_buffer = 10%
@@ -407,9 +408,11 @@ class PortfolioManagerAgent:
                 base_cash = 0.15
             elif enable_regime_budgeting and regime == "HAWKISH_REPRICING":
                 base_cash = 0.12
-            allow_leveraged = (not avoid_leveraged_arg) and (
-                (not enable_regime_budgeting) or (regime == "RISK_ON")
-            )
+            if enable_regime_budgeting:
+                allow_leveraged = (not avoid_leveraged_arg) and (regime == "RISK_ON")
+            else:
+                # Smooth Tilts Production Mode: lock 2x/3x leverage strictly during RISK_OFF / STAGFLATION
+                allow_leveraged = (not avoid_leveraged_arg) and (not stress_leverage_lock)
             max_single_cap = self.risk_manager.max_single_weight
 
         target_cash_pct = min(0.50, max(self.risk_manager.min_cash_buffer, base_cash + extra_cash))
@@ -422,33 +425,67 @@ class PortfolioManagerAgent:
             reverse=True
         )
 
+        # 3. Correlation-Aware Top-5 Candidate Selection (Flaw #3 Fix: Prevents False Diversification)
+        MAX_PAIRWISE_CORR = 0.75
+        FALLBACK_PAIRWISE_CORR = 0.88
+
+        candidate_tickers_all = [t for t, _ in sorted_candidates if t not in excluded_tickers and t in self.meta_map]
+        corr_matrix = self.risk_manager.get_correlation_matrix(
+            candidate_tickers_all[:35], as_of_date=eval_as_of, window=60
+        )
+
+        def _max_corr_with_set(tkr: str, peer_set: List[str]) -> float:
+            if corr_matrix.empty or tkr not in corr_matrix.columns or not peer_set:
+                return 0.0
+            vals = [
+                float(corr_matrix.at[tkr, p])
+                for p in peer_set
+                if p != tkr and p in corr_matrix.columns and pd.notna(corr_matrix.at[tkr, p])
+            ]
+            return max(vals) if vals else 0.0
+
         selected_tickers: List[str] = []
-        selected_themes = set()
+        theme_counts: Dict[str, int] = {}
+        lev_count = 0
+        # Max leveraged slots that can actually hold non-zero capital under RiskManager caps
+        max_lev_slots = 0 if (not allow_leveraged or self.risk_manager.max_leveraged_total <= 0.001) else (
+            1 if self.risk_manager.max_leveraged_total <= self.risk_manager.max_single_leveraged + 1e-6 else 2
+        )
+        # Max ETFs from the same theme before hitting max_theme_weight cap (e.g. 2 for 35% / 18%)
+        max_per_theme = max(1, int(np.ceil(self.risk_manager.max_theme_weight / max(0.05, max_single_cap))))
 
-        for ticker, score in sorted_candidates:
-            if ticker in excluded_tickers:
-                continue
-
+        def _can_select_candidate(ticker: str, corr_limit: float) -> bool:
+            if ticker in excluded_tickers or ticker in selected_tickers:
+                return False
             meta = self.meta_map.get(ticker)
             if not meta:
-                continue
-
-            # Volatility Drag Guard: Skip leveraged if not permitted
-            if meta.is_leveraged_or_short and not allow_leveraged:
-                continue
-
+                return False
+            # Volatility Drag & Leveraged Slot Guard: never waste a Top-5 slot on a leveraged ETF that RiskManager would zero out
+            if meta.is_leveraged_or_short and ((not allow_leveraged) or (lev_count >= max_lev_slots)):
+                return False
             # In Conservative profile, filter out highly speculative/crypto assets
             if clean_profile == "CONSERVATIVE":
                 theme_low = meta.theme.lower()
                 if "crypto" in theme_low or "digital asset" in theme_low or "bitcoin" in meta.ticker.lower() or meta.is_leveraged_or_short:
-                    continue
+                    return False
+            if theme_counts.get(meta.theme, 0) >= max_per_theme:
+                return False
+            # False Diversification Guard: block highly correlated twins across different theme names
+            if _max_corr_with_set(ticker, selected_tickers) > corr_limit:
+                return False
+            return True
 
-            theme = meta.theme
-            if ticker not in selected_tickers:
-                selected_tickers.append(ticker)
-                selected_themes.add(theme)
-
-            if len(selected_tickers) == 4:
+        for corr_limit in (MAX_PAIRWISE_CORR, FALLBACK_PAIRWISE_CORR):
+            for ticker, score in sorted_candidates:
+                if len(selected_tickers) >= 4:
+                    break
+                if _can_select_candidate(ticker, corr_limit):
+                    meta = self.meta_map[ticker]
+                    selected_tickers.append(ticker)
+                    theme_counts[meta.theme] = theme_counts.get(meta.theme, 0) + 1
+                    if meta.is_leveraged_or_short:
+                        lev_count += 1
+            if len(selected_tickers) >= 4:
                 break
 
         # 4. Regime-Matched Defensive / Safe-Haven Pool for 5th Asset
@@ -471,6 +508,7 @@ class PortfolioManagerAgent:
             available_hedges = [
                 t for t in defensive_pool
                 if t not in selected_tickers and t not in excluded_tickers and t in self.meta_map
+                and _max_corr_with_set(t, selected_tickers) <= MAX_PAIRWISE_CORR
             ]
             viable_hedges = [t for t in available_hedges if convictions.get(t, -1.0) >= -0.05]
             if viable_hedges:
@@ -480,15 +518,18 @@ class PortfolioManagerAgent:
                 if "OVERNIGHT CASH" not in selected_tickers and "OVERNIGHT CASH" not in excluded_tickers:
                     selected_tickers.append("OVERNIGHT CASH")
         else:
-            for ticker, score in sorted_candidates:
+            for corr_limit in (MAX_PAIRWISE_CORR, FALLBACK_PAIRWISE_CORR):
+                for ticker, score in sorted_candidates:
+                    if len(selected_tickers) >= 5:
+                        break
+                    if _can_select_candidate(ticker, corr_limit):
+                        meta = self.meta_map[ticker]
+                        selected_tickers.append(ticker)
+                        theme_counts[meta.theme] = theme_counts.get(meta.theme, 0) + 1
+                        if meta.is_leveraged_or_short:
+                            lev_count += 1
                 if len(selected_tickers) >= 5:
                     break
-                if ticker not in selected_tickers and ticker not in excluded_tickers:
-                    meta = self.meta_map.get(ticker)
-                    if meta:
-                        if meta.is_leveraged_or_short and not allow_leveraged:
-                            continue
-                        selected_tickers.append(ticker)
 
             if len(selected_tickers) < 5:
                 for t in defensive_pool:
@@ -498,22 +539,60 @@ class PortfolioManagerAgent:
 
         selected_tickers = selected_tickers[:5]
 
-        # 5. Conviction-Weighted Ideal Target Portfolio Sizing
+        # 5. Inverse-Volatility Conviction Sizing (Risk Parity) with Risk-Budget Caps & Water-Filling
+        asset_vols_map = self.risk_manager.get_asset_volatilities(
+            selected_tickers, as_of_date=eval_as_of, window=60, floor=0.08, default_vol=0.20
+        )
         if selected_tickers:
             min_c = min(convictions.get(t, 0.05) for t in selected_tickers)
             shift = max(0.0, -min_c + 0.05)
-            pos_scores = {t: max(0.05, convictions.get(t, 0.0) + shift) for t in selected_tickers}
-            total_score = sum(pos_scores.values())
+            # Risk-Parity score: Conviction / Trailing-60d Annualized Volatility (strictly <= eval_as_of)
+            pos_scores = {
+                t: max(0.05, convictions.get(t, 0.0) + shift) / max(0.08, asset_vols_map.get(t, 0.20))
+                for t in selected_tickers
+            }
 
-            raw_weights = {}
+            # Per-asset cap combining MiFID II / QDC hard cap AND Inverse-Volatility Risk-Budget Cap
+            # Reference volatility = 1.50x profile target vol (accounts for ~5-asset diversification):
+            # - Broad/moderate-vol ETFs (<= 27% for Moderate) retain full 18% cap (zero dead cash)
+            # - High-vol ETFs (> 27%) are smoothly Risk-Parity capped (~4.86% standalone risk budget each)
+            vol_ref = (self.risk_manager.max_volatility_target / 100.0) * 1.50
+            asset_caps = {}
             for t in selected_tickers:
-                ideal_w = deployable_capital_pct * (pos_scores[t] / total_score)
-                raw_weights[t] = round(min(max_single_cap, max(0.05, ideal_w)), 4)
+                m = self.meta_map.get(t)
+                if m is not None and m.is_leveraged_or_short:
+                    asset_caps[t] = self.risk_manager.max_single_leveraged
+                else:
+                    v_t = max(0.08, asset_vols_map.get(t, 0.20))
+                    vol_scaled_cap = max_single_cap * min(1.0, vol_ref / v_t)
+                    asset_caps[t] = min(max_single_cap, max(0.04, vol_scaled_cap))
 
-            total_allocated = sum(raw_weights.values())
-            if total_allocated > deployable_capital_pct:
-                scale = deployable_capital_pct / total_allocated
-                raw_weights = {t: round(raw_weights[t] * scale, 4) for t in selected_tickers}
+            # Iterative water-filling so excess freed by a 5% leveraged cap flows cleanly to uncapped ETFs
+            raw_weights = {t: 0.0 for t in selected_tickers}
+            remaining_budget = deployable_capital_pct
+            open_set = [t for t in selected_tickers if asset_caps[t] > 0.001]
+            for _ in range(10):
+                if remaining_budget <= 1e-4 or not open_set:
+                    break
+                tot_s = sum(pos_scores[t] for t in open_set)
+                if tot_s <= 1e-9:
+                    break
+                next_open = []
+                allocated_round = 0.0
+                for t in open_set:
+                    add_w = remaining_budget * (pos_scores[t] / tot_s)
+                    headroom = max(0.0, asset_caps[t] - raw_weights[t])
+                    actual_add = min(add_w, headroom)
+                    raw_weights[t] += actual_add
+                    allocated_round += actual_add
+                    if (asset_caps[t] - raw_weights[t]) > 1e-4:
+                        next_open.append(t)
+                remaining_budget -= allocated_round
+                open_set = next_open
+                if allocated_round <= 1e-5:
+                    break
+
+            raw_weights = {t: round(w, 4) for t, w in raw_weights.items() if w > 0.001}
         else:
             raw_weights = {}
 
@@ -547,13 +626,14 @@ class PortfolioManagerAgent:
                 if weight <= 0.001 or len(proposed_orders) >= 5:
                     continue
                 amount_eur = round(nav_eur * weight, 2)
+                vol_tag = f"σ60d={asset_vols_map.get(ticker, 0.20)*100:.1f}%"
                 proposed_orders.append(
                     OrderItem(
                         ticker=ticker,
                         action="BUY",
                         target_weight_pct=round(weight * 100, 1),
                         estimated_amount_eur=amount_eur,
-                        rationale=f"[INITIAL ENTRY] {_get_tech_summary(ticker)}"
+                        rationale=f"[INITIAL ENTRY | InvVol {vol_tag}] {_get_tech_summary(ticker)}"
                     )
                 )
             post_trade_weights = dict(final_weights)
@@ -566,7 +646,8 @@ class PortfolioManagerAgent:
             MAX_DAILY_ORDERS = 5
             MIN_TRADE_WEIGHT = 0.03
             MIN_TRADE_EUR = max(150.0, nav_eur * 0.015)
-            SWAP_CONVICTION_HURDLE = 0.03
+            # Flaw #4 Fix: Raised from 0.03 -> 0.10 to eliminate noisy 3-day whipsaw round-trips
+            SWAP_CONVICTION_HURDLE = 0.10
 
             held_weights = {t: v / nav_eur for t, v in held_values.items()}
             mandatory_sells: List[Dict[str, Any]] = []
@@ -596,9 +677,9 @@ class PortfolioManagerAgent:
                         "conviction": ticker_conv,
                         "reason": f"[MANDATORY EXIT] Risk/mandate guardrail exit ({clean_profile}/{regime}). {_get_tech_summary(tkr)}"
                     })
-                elif curr_w > cap_for_tkr + 0.015:
+                elif curr_w > cap_for_tkr + 0.001:
                     trim_eur = round((curr_w - cap_for_tkr) * nav_eur, 2)
-                    if trim_eur >= MIN_TRADE_EUR:
+                    if trim_eur >= 5.0:
                         mandatory_sells.append({
                             "ticker": tkr,
                             "amount_eur": trim_eur,
@@ -626,6 +707,94 @@ class PortfolioManagerAgent:
                                 "conviction": ticker_conv,
                                 "reason": f"[REBALANCE TRIM] Reducing weight from {curr_w*100:.1f}% toward {ideal_w*100:.1f}% target."
                             })
+
+            # Step B0: Check Theme Concentration Breaches across existing holdings (post single-asset mandatory trims)
+            # Fixes Risk_Approved=False drift when mark-to-market gains push a theme above max_theme_weight (e.g. 35%)
+            mand_by_tkr = {m["ticker"]: m for m in mandatory_sells}
+            projected_after_single = {}
+            for tkr, val in held_values.items():
+                if tkr in mand_by_tkr:
+                    rem = 0.0 if mand_by_tkr[tkr]["full_exit"] else max(0.0, val - mand_by_tkr[tkr]["amount_eur"])
+                else:
+                    rem = val
+                if rem > 1.0:
+                    projected_after_single[tkr] = rem
+
+            theme_held_map: Dict[str, List[str]] = {}
+            for tkr in projected_after_single:
+                m = self.meta_map.get(tkr)
+                th = m.theme if m else "Other"
+                theme_held_map.setdefault(th, []).append(tkr)
+
+            for th, tkrs in theme_held_map.items():
+                th_eur = sum(projected_after_single[t] for t in tkrs)
+                max_th_eur = nav_eur * self.risk_manager.max_theme_weight
+                excess_eur = th_eur - max_th_eur
+                if excess_eur > max(5.0, nav_eur * 0.001):
+                    # Trim excess from the weakest-conviction holding(s) in this breaching theme
+                    for tkr in sorted(tkrs, key=lambda x: convictions.get(x, 0.0)):
+                        if excess_eur <= 1.0:
+                            break
+                        avail = projected_after_single.get(tkr, 0.0)
+                        if avail <= 1.0:
+                            continue
+                        trim_amt = round(min(avail, excess_eur), 2)
+                        if tkr in mand_by_tkr:
+                            mand_by_tkr[tkr]["amount_eur"] = round(mand_by_tkr[tkr]["amount_eur"] + trim_amt, 2)
+                            if mand_by_tkr[tkr]["amount_eur"] >= held_values[tkr] * 0.985:
+                                mand_by_tkr[tkr]["full_exit"] = True
+                        else:
+                            entry = {
+                                "ticker": tkr,
+                                "amount_eur": trim_amt,
+                                "full_exit": trim_amt >= held_values[tkr] * 0.985,
+                                "conviction": convictions.get(tkr, 0.0),
+                                "reason": (
+                                    f"[THEME CAP TRIM] Trimming '{th}' exposure ({th_eur/nav_eur*100:.1f}% -> "
+                                    f"{self.risk_manager.max_theme_weight*100:.1f}% MiFID II cap)."
+                                ),
+                            }
+                            mandatory_sells.append(entry)
+                            mand_by_tkr[tkr] = entry
+                        projected_after_single[tkr] = max(0.0, avail - trim_amt)
+                        excess_eur -= trim_amt
+
+            # Step B0b: Check Combined Leveraged Exposure Cap across existing holdings
+            lev_tkrs = [
+                t for t in projected_after_single
+                if (self.meta_map.get(t).is_leveraged_or_short if self.meta_map.get(t) else False)
+            ]
+            if lev_tkrs:
+                lev_eur = sum(projected_after_single[t] for t in lev_tkrs)
+                max_lev_eur = nav_eur * self.risk_manager.max_leveraged_total
+                lev_excess = lev_eur - max_lev_eur
+                if lev_excess > max(5.0, nav_eur * 0.001):
+                    for tkr in sorted(lev_tkrs, key=lambda x: convictions.get(x, 0.0)):
+                        if lev_excess <= 1.0:
+                            break
+                        avail = projected_after_single.get(tkr, 0.0)
+                        if avail <= 1.0:
+                            continue
+                        trim_amt = round(min(avail, lev_excess), 2)
+                        if tkr in mand_by_tkr:
+                            mand_by_tkr[tkr]["amount_eur"] = round(mand_by_tkr[tkr]["amount_eur"] + trim_amt, 2)
+                            if mand_by_tkr[tkr]["amount_eur"] >= held_values[tkr] * 0.985:
+                                mand_by_tkr[tkr]["full_exit"] = True
+                        else:
+                            entry = {
+                                "ticker": tkr,
+                                "amount_eur": trim_amt,
+                                "full_exit": trim_amt >= held_values[tkr] * 0.985,
+                                "conviction": convictions.get(tkr, 0.0),
+                                "reason": (
+                                    f"[LEVERAGE CAP TRIM] Trimming leveraged exposure ({lev_eur/nav_eur*100:.1f}% -> "
+                                    f"{self.risk_manager.max_leveraged_total*100:.1f}% cap)."
+                                ),
+                            }
+                            mandatory_sells.append(entry)
+                            mand_by_tkr[tkr] = entry
+                        projected_after_single[tkr] = max(0.0, avail - trim_amt)
+                        lev_excess -= trim_amt
 
             # Sort sells: full exits & weakest conviction first
             mandatory_sells.sort(key=lambda x: (not x["full_exit"], x["conviction"]))
@@ -662,7 +831,8 @@ class PortfolioManagerAgent:
             projected_cash = current_cash_eur + sum(s["amount_eur"] for s in selected_sells)
             target_cash_eur = nav_eur * target_cash_pct
 
-            # Step B1: Restore minimum cash buffer if below target
+            # Step B1: Restore minimum cash buffer if below target (including small mark-to-market drift below min_cash_buffer)
+            min_cash_eur = nav_eur * self.risk_manager.min_cash_buffer
             remaining_vol_sells = [s for s in voluntary_sells if s["ticker"] not in used_sell_tickers]
             while slots_left > 0 and projected_cash < (target_cash_eur - 50.0) and remaining_vol_sells:
                 s = remaining_vol_sells.pop(0)
@@ -672,10 +842,63 @@ class PortfolioManagerAgent:
                 projected_cash += s["amount_eur"]
                 slots_left -= 1
 
+            # Micro-trim fallback: if cash still drifted below hard min_cash_buffer (e.g. 9.8% < 10.0%),
+            # trim only the exact shortfall from the weakest-conviction holding so Risk_Approved stays True.
+            if slots_left > 0 and projected_cash < (min_cash_eur - max(5.0, nav_eur * 0.001)):
+                shortfall_eur = round((min_cash_eur - projected_cash) + nav_eur * 0.002, 2)
+                trim_candidates = sorted(
+                    [t for t, v in projected_after_single.items() if v > shortfall_eur + 10.0 and t not in used_sell_tickers],
+                    key=lambda tk: convictions.get(tk, 0.0),
+                )
+                if trim_candidates:
+                    t_cash = trim_candidates[0]
+                    selected_sells.append({
+                        "ticker": t_cash,
+                        "amount_eur": shortfall_eur,
+                        "full_exit": False,
+                        "conviction": convictions.get(t_cash, 0.0),
+                        "reason": (
+                            f"[CASH BUFFER TRIM] Raising €{shortfall_eur:,.2f} to keep cash reserve >= "
+                            f"{self.risk_manager.min_cash_buffer*100:.1f}% ({clean_profile})."
+                        ),
+                    })
+                    used_sell_tickers.add(t_cash)
+                    projected_cash += shortfall_eur
+                    slots_left -= 1
+
+            # Build 60d correlation matrix across held + buy candidates for dynamic False-Diversification guard
+            case_b_pool = list(dict.fromkeys(list(held_values.keys()) + [b["ticker"] for b in buy_candidates]))
+            case_b_corr = self.risk_manager.get_correlation_matrix(case_b_pool, as_of_date=eval_as_of, window=60)
+
+            def _breaches_active_corr(buy_tkr: str, is_new_entry: bool, active_peers: List[str]) -> bool:
+                if not is_new_entry or case_b_corr.empty or buy_tkr not in case_b_corr.columns:
+                    return False
+                for p in active_peers:
+                    if p != buy_tkr and p in case_b_corr.columns:
+                        val_r = case_b_corr.at[buy_tkr, p]
+                        if pd.notna(val_r) and float(val_r) > MAX_PAIRWISE_CORR:
+                            return True
+                return False
+
+            def _current_active_peers(exclude_tkr: Optional[str] = None) -> List[str]:
+                full_exits = {s["ticker"] for s in selected_sells if s.get("full_exit")}
+                peers = [
+                    t for t, v in projected_after_single.items()
+                    if v / nav_eur >= 0.05 and t not in full_exits and t != exclude_tkr
+                ]
+                for bt in used_buy_tickers:
+                    if bt not in peers:
+                        peers.append(bt)
+                return peers
+
             # Step B2: Deploy existing excess cash (1 order slot per BUY, no sell required)
             remaining_buys = [b for b in buy_candidates if b["ticker"] not in used_buy_tickers]
+            deferred_buys: List[Dict[str, Any]] = []
             while slots_left > 0 and (projected_cash - target_cash_eur) >= MIN_TRADE_EUR and remaining_buys:
                 b = remaining_buys.pop(0)
+                if _breaches_active_corr(b["ticker"], b["is_new"], _current_active_peers()):
+                    deferred_buys.append(b)
+                    continue
                 deploy_eur = min(b["desired_eur"], projected_cash - target_cash_eur)
                 if deploy_eur >= MIN_TRADE_EUR:
                     selected_buys.append(b)
@@ -683,13 +906,25 @@ class PortfolioManagerAgent:
                     projected_cash -= deploy_eur
                     slots_left -= 1
 
+            # Restore deferred buys for Step B3 (they may become eligible once their correlated twin is sold!)
+            remaining_buys = sorted(
+                remaining_buys + deferred_buys, key=lambda x: x["conviction"], reverse=True
+            )
+
             # Step B3: Alpha-positive rotation pairs (1 SELL + 1 BUY = 2 slots)
             while slots_left >= 2 and remaining_vol_sells and remaining_buys:
                 s = remaining_vol_sells[0]
-                b = remaining_buys[0]
-                if b["conviction"] > s["conviction"] + SWAP_CONVICTION_HURDLE:
+                # Find highest-conviction buy that beats hurdle AND does not duplicate remaining holdings
+                match_idx = None
+                for idx_b, b in enumerate(remaining_buys):
+                    if b["conviction"] <= s["conviction"] + SWAP_CONVICTION_HURDLE:
+                        break
+                    if not _breaches_active_corr(b["ticker"], b["is_new"], _current_active_peers(exclude_tkr=s["ticker"])):
+                        match_idx = idx_b
+                        break
+                if match_idx is not None:
                     remaining_vol_sells.pop(0)
-                    remaining_buys.pop(0)
+                    b = remaining_buys.pop(match_idx)
                     selected_sells.append(s)
                     used_sell_tickers.add(s["ticker"])
                     selected_buys.append(b)
@@ -702,8 +937,13 @@ class PortfolioManagerAgent:
 
             # Step B4: Use leftover single slot if excess cash remains for another top BUY, or exit a clearly bearish incumbent
             if slots_left == 1:
-                if remaining_buys and (projected_cash - target_cash_eur) >= MIN_TRADE_EUR:
-                    b = remaining_buys.pop(0)
+                eligible_b4 = [
+                    b for b in remaining_buys
+                    if not _breaches_active_corr(b["ticker"], b["is_new"], _current_active_peers())
+                ]
+                if eligible_b4 and (projected_cash - target_cash_eur) >= MIN_TRADE_EUR:
+                    b = eligible_b4[0]
+                    remaining_buys.remove(b)
                     selected_buys.append(b)
                     used_buy_tickers.add(b["ticker"])
                     slots_left -= 1
@@ -802,6 +1042,121 @@ class PortfolioManagerAgent:
                         )
                     )
 
+            # Step B5: Post-Trade Hard VaR De-Risking Guardrail (Method A: enforce 1D 95% VaR <= max_var_target)
+            if self.risk_manager.returns_df is not None and self.risk_manager.max_var_target > 0:
+                chk_weights = {t: v / nav_eur for t, v in post_values.items() if v > 1.0}
+                _, chk_var, _ = self.risk_manager.compute_portfolio_var(chk_weights, as_of_date=eval_as_of)
+
+                if chk_var < 0 and abs(chk_var) > (self.risk_manager.max_var_target + 0.005):
+                    # Phase 1: Throttle or cancel new BUY orders first (never buy into a VaR breach)
+                    if final_buy_orders:
+                        pre_buy_values = dict(post_values)
+                        for bo in final_buy_orders:
+                            pre_buy_values[bo.ticker] = max(0.0, pre_buy_values.get(bo.ticker, 0.0) - bo.estimated_amount_eur)
+                            if pre_buy_values[bo.ticker] < 1.0:
+                                pre_buy_values.pop(bo.ticker, None)
+
+                        pre_buy_w = {t: v / nav_eur for t, v in pre_buy_values.items() if v > 1.0}
+                        _, pre_buy_var, _ = self.risk_manager.compute_portfolio_var(pre_buy_w, as_of_date=eval_as_of)
+
+                        if pre_buy_var >= 0 or abs(pre_buy_var) <= self.risk_manager.max_var_target:
+                            # Binary-search max safe BUY scale alpha in [0, 1]
+                            lo, hi = 0.0, 1.0
+                            for _ in range(8):
+                                mid = 0.5 * (lo + hi)
+                                test_vals = dict(pre_buy_values)
+                                for bo in final_buy_orders:
+                                    amt = round(bo.estimated_amount_eur * mid, 2)
+                                    if amt >= MIN_TRADE_EUR:
+                                        test_vals[bo.ticker] = test_vals.get(bo.ticker, 0.0) + amt
+                                test_w = {t: v / nav_eur for t, v in test_vals.items() if v > 1.0}
+                                _, tv, _ = self.risk_manager.compute_portfolio_var(test_w, as_of_date=eval_as_of)
+                                if tv >= 0 or abs(tv) <= (self.risk_manager.max_var_target * 0.99):
+                                    lo = mid
+                                else:
+                                    hi = mid
+
+                            scaled_buys: List[OrderItem] = []
+                            post_values = dict(pre_buy_values)
+                            for bo in final_buy_orders:
+                                amt = round(bo.estimated_amount_eur * lo, 2)
+                                if amt >= MIN_TRADE_EUR:
+                                    post_values[bo.ticker] = post_values.get(bo.ticker, 0.0) + amt
+                                    scaled_buys.append(
+                                        OrderItem(
+                                            ticker=bo.ticker,
+                                            action="BUY",
+                                            target_weight_pct=round((amt / nav_eur) * 100, 1),
+                                            estimated_amount_eur=amt,
+                                            rationale=f"[VAR-THROTTLED BUY] {bo.rationale}",
+                                        )
+                                    )
+                            final_buy_orders = scaled_buys
+                        else:
+                            # Existing holdings alone already breach max_var_target -> cancel BUYs to free slots & cash
+                            post_values = dict(pre_buy_values)
+                            final_buy_orders = []
+
+                    # Phase 2: If holdings STILL breach max_var_target, trim highest risk-contribution holdings
+                    held_vols = self.risk_manager.get_asset_volatilities(
+                        list(post_values.keys()), as_of_date=eval_as_of, window=60, floor=0.08, default_vol=0.20
+                    )
+                    sell_by_tkr: Dict[str, OrderItem] = {o.ticker: o for o in final_sell_orders}
+                    for _ in range(20):
+                        cur_w = {t: v / nav_eur for t, v in post_values.items() if v > 1.0}
+                        _, cur_v, _ = self.risk_manager.compute_portfolio_var(cur_w, as_of_date=eval_as_of)
+                        if cur_v >= 0 or abs(cur_v) <= self.risk_manager.max_var_target:
+                            break
+                        rem_slots = MAX_DAILY_ORDERS - len(final_sell_orders) - len(final_buy_orders)
+                        eligible = [
+                            t for t, val in post_values.items()
+                            if val > 10.0 and ((t in sell_by_tkr) or rem_slots > 0)
+                        ]
+                        if not eligible:
+                            break
+                        # Trim highest risk contributor (weight * vol_60d) first (Risk Parity de-risking)
+                        t_risk = max(
+                            eligible,
+                            key=lambda tk: (post_values[tk] / nav_eur) * held_vols.get(tk, 0.20)
+                        )
+                        cur_val = post_values[t_risk]
+                        excess_frac = max(0.05, 1.0 - (self.risk_manager.max_var_target * 0.985) / (abs(cur_v) + 1e-9))
+                        total_risky_eur = sum(post_values.values())
+                        step_trim = round(min(cur_val, max(nav_eur * 0.02, total_risky_eur * excess_frac * 0.65)), 2)
+                        if cur_val - step_trim < 25.0:
+                            step_trim = round(cur_val, 2)
+                        if step_trim < 1.0:
+                            break
+
+                        rem_val = cur_val - step_trim
+                        if rem_val < 1.0:
+                            post_values.pop(t_risk, None)
+                        else:
+                            post_values[t_risk] = rem_val
+
+                        vol_pct = held_vols.get(t_risk, 0.20) * 100
+                        var_note = (
+                            f"[VAR DE-RISK TRIM] Trimming high-vol exposure (σ60d={vol_pct:.1f}%) "
+                            f"to enforce -{self.risk_manager.max_var_target:.2f}% 1D 95% VaR limit."
+                        )
+                        if t_risk in sell_by_tkr:
+                            existing_o = sell_by_tkr[t_risk]
+                            new_amt = round(existing_o.estimated_amount_eur + step_trim, 2)
+                            existing_o.estimated_amount_eur = new_amt
+                            existing_o.target_weight_pct = round((new_amt / nav_eur) * 100, 1)
+                            if "[VAR DE-RISK TRIM]" not in existing_o.rationale:
+                                existing_o.rationale = f"{existing_o.rationale} | {var_note}"
+                        else:
+                            new_order = OrderItem(
+                                ticker=t_risk,
+                                action="SELL",
+                                target_weight_pct=round((step_trim / nav_eur) * 100, 1),
+                                estimated_amount_eur=step_trim,
+                                rationale=var_note,
+                            )
+                            final_sell_orders.append(new_order)
+                            sell_by_tkr[t_risk] = new_order
+
             # Strict order sequencing: ALL SELLs FIRST, THEN ALL BUYs, strictly <= 5 orders
             proposed_orders = (final_sell_orders + final_buy_orders)[:MAX_DAILY_ORDERS]
 
@@ -859,7 +1214,7 @@ class PortfolioManagerAgent:
         eff_macro_w = (
             float(macro_weight_override)
             if macro_weight_override is not None
-            else float(getattr(macro_briefing, "recommended_macro_weight", 0.15))
+            else float(getattr(macro_briefing, "recommended_macro_weight", 0.40))
         )
         hl_stream = getattr(macro_briefing, "headline_stream", None)
         hl_note = (
@@ -973,8 +1328,8 @@ class PortfolioManagerAgent:
                 break
 
         proposal = PortfolioProposal(
-            investment_theme=f"{regime} Tactical Allocation ({clean_profile})",
-            macro_regime=regime,
+            investment_theme=f"{raw_regime} Smooth 60/40 Allocation ({clean_profile})",
+            macro_regime=raw_regime,
             orders=proposed_orders,
             cash_weight_pct=actual_cash_reserve,
             executive_memo=memo,
@@ -990,7 +1345,8 @@ if __name__ == "__main__":
     print("=" * 70)
     print("PORTFOLIO MANAGER AGENT TEST")
     print("=" * 70)
-    price_df = pd.read_parquet("data/etf_prices_eur.parquet")
+    from pathlib import Path
+    price_df = pd.read_parquet(Path(__file__).resolve().parents[2] / "data" / "etf_prices_eur.parquet")
     tech_signals = {t: sig.model_dump() for t, sig in evaluate_all_etfs(price_df).items()}
     macro_briefing = evaluate_macro_agent()
 

@@ -1,360 +1,378 @@
-# KIẾN TRÚC CHI TIẾT HỆ THỐNG ĐA TÁC TỬ (MAS) & BÁO CÁO KIỂM TOÁN LỖI HỆ THỐNG
+# MULTI-AGENT SYSTEM (MAS) ARCHITECTURE & VERIFICATION AUDIT
+# KIẾN TRÚC HỆ THỐNG ĐA TÁC TỬ (MAS) & BÁO CÁO KIỂM TOÁN HỆ THỐNG
 
-> **Dự án:** Belfius ReBel × QuantumBlack (AI by McKinsey) — QTEM Data Challenge (QDC) Fall 2026  
-> **Đội thi:** Team 29 (No Fog Finance) | **Phạm vi:** Track A (Quantitative Multi-Agent Trading System)  
-> **Ngày kiểm toán:** 04/12/2026 *(Còn 3 ngày trước phiên giao dịch live đầu tiên: Thứ Hai 07/12/2026)*  
-
----
-
-## MỤC LỤC
-1. [Tổng quan Kiến trúc Hệ thống Đa tác tử](#1-tổng-quan-kiến-trúc-hệ-thống-đa-tác-tử)
-2. [Giải thích Chi tiết Cơ chế Hoạt động của Từng Agent](#2-giải-thích-chi-tiết-cơ-chế-hoạt-động-của-từng-agent)
-   - [2.1. Data Agent & Simulation Pipeline](#21-data-agent--simulation-pipeline)
-   - [2.2. Technical Analysis Agent (Random Forest Alpha)](#22-technical-analysis-agent-random-forest-alpha)
-   - [2.3. Macro & News Agent (Central Bank NLP + News + Market)](#23-macro--news-agent-central-bank-nlp--news--market)
-   - [2.4. Risk Manager Agent (MiFID II Compliance Gate)](#24-risk-manager-agent-mifid-ii-compliance-gate)
-   - [2.5. Portfolio Manager Agent (Synthesis & Conviction Sizing)](#25-portfolio-manager-agent-synthesis--conviction-sizing)
-   - [2.6. Advisory Copilot Agent (Mode Advise Mini-Thesis)](#26-advisory-copilot-agent-mode-advise-mini-thesis)
-   - [2.7. Human-in-the-Loop (HITL) & Portfolio Ledger](#27-human-in-the-loop-hitl--portfolio-ledger)
-3. [Báo cáo Kiểm toán: Toàn bộ Lỗi & Thiếu sót Hệ thống](#3-báo-cáo-kiểm-toán-toàn-bộ-lỗi--thiếu-sót-hệ-thống)
-   - [3.1. Nhóm P0 — KHẨN CẤP (Ảnh hưởng trực tiếp phiên giao dịch 07/12)](#31-nhóm-p0--khẩn-cấp-ảnh-hưởng-trực-tiếp-phiên-giao-dịch-0712)
-   - [3.2. Nhóm P1 — NGHIÊM TRỌNG (Lookahead Bias & Lỗi logic toán học)](#32-nhóm-p1--nghiêm-trọng-lookahead-bias--lỗi-logic-toán-học)
-   - [3.3. Nhóm P2 — KIẾN TRÚC & BẢN CHẤT AGENTIC AI](#33-nhóm-p2--kiến-trúc--bản-chất-agentic-ai)
-   - [3.4. Nhóm P3 — THIẾU SÓT CHIẾN LƯỢC THI ĐẤU QDC](#34-nhóm-p3--thiếu-sót-chiến-lược-thi-đấu-qdc)
-4. [Lộ trình Khắc phục Ưu tiên trước Giao dịch Live](#4-lộ-trình-khắc-phục-ưu-tiên-trước-giao-dịch-live)
+> **Project / Dự án:** Belfius ReBel × QuantumBlack (AI by McKinsey) — QTEM Data Challenge (QDC) Fall 2026  
+> **Team / Đội thi:** Team 29 — *No Fog Finance* | **Scope:** Track A (Quantitative Multi-Agent ETF Trading & Advisory System)  
+> **Version / Phiên bản:** Production v2.5 (Pre-Live Verified) | **Updated / Cập nhật:** 2026-12-06 *(Ready for Live Session #1: Mon 2026-12-07)*  
+> **Language Order:** [Part I — English Version](#part-i--english-version) | [Part II — Phiên Bản Tiếng Việt](#part-ii--phiên-bản-tiếng-việt)
 
 ---
 
-## 1. Tổng quan Kiến trúc Hệ thống Đa tác tử
+# PART I — ENGLISH VERSION
 
-Hệ thống được thiết kế theo mô hình tham chiếu 5-Agent của **QuantumBlack** cộng thêm lớp **Human-in-the-Loop (HITL)** và **Advisory Copilot**. Hiện tại trong codebase có **2 luồng điều phối chạy song song**:
-1. **Luồng CLI (LangGraph):** `run_mas.py` $\rightarrow$ `src/orchestration/graph.py` (gồm 6 node tuần tự có ghi log `qdc_audit_trail.jsonl`).
-2. **Luồng Web Cockpit (FastAPI):** `src/api/server.py` + `src/web/index.html` (gọi trực tiếp các hàm Agent theo trình tự thủ tục, **không đi qua LangGraph**).
+## Table of Contents (English)
+1. [Executive System Overview & Orchestration Topology](#1-executive-system-overview--orchestration-topology)
+2. [Module Inventory & Data Contracts](#2-module-inventory--data-contracts)
+3. [Detailed Mechanics of Each Agent](#3-detailed-mechanics-of-each-agent)
+   - [3.1. Data Pipeline & Causal Time Anchor](#31-data-pipeline--causal-time-anchor)
+   - [3.2. Technical Analysis Agent (Random Forest Alpha)](#32-technical-analysis-agent-random-forest-alpha)
+   - [3.3. Quantitative Macro Indicator Agent (100% Hard Data, Smooth Sigmoid)](#33-quantitative-macro-indicator-agent-100-hard-data-smooth-sigmoid)
+   - [3.4. Qualitative Policy & News Event Agent (HITL Only — 0% Optimizer Weight)](#34-qualitative-policy--news-event-agent-hitl-only--0-optimizer-weight)
+   - [3.5. Portfolio Manager Agent (60/40 Smooth Tilts, Inverse-Vol Sizing & Correlation Guard)](#35-portfolio-manager-agent-6040-smooth-tilts-inverse-vol-sizing--correlation-guard)
+   - [3.6. Risk Manager Agent (MiFID II Profiles & Method A Hard VaR Guardrail)](#36-risk-manager-agent-mifid-ii-profiles--method-a-hard-var-guardrail)
+   - [3.7. LangGraph Adversarial Risk Critique Loop & LLM Router](#37-langgraph-adversarial-risk-critique-loop--llm-router)
+   - [3.8. Advisory Copilot, HITL Governance & Portfolio Ledger](#38-advisory-copilot-hitl-governance--portfolio-ledger)
+4. [Audit Resolution Ledger (Technical & Financial Logic Fixes)](#4-audit-resolution-ledger-technical--financial-logic-fixes)
+5. [Empirical Validation & QDC November 2026 Backtest Results](#5-empirical-validation--qdc-november-2026-backtest-results)
+
+---
+
+## 1. Executive System Overview & Orchestration Topology
+
+Team 29's **No Fog Finance** MAS follows an institutional **Decoupled Quantitative + Qualitative HITL Architecture** orchestrated via **LangGraph** (`src/orchestration/graph.py`) with deterministic audit logging (`logs/qdc_audit_trail.jsonl`) and a FastAPI/Web Cockpit layer (`src/api/server.py`, `app.py`).
+
+Key architectural design principles:
+1. **Strict Separation of Quantitative Optimization vs. Qualitative HITL:** Unstructured central bank PDFs and news headlines are isolated inside `news_event.py` (`optimizer_weight = 0.0`) exclusively for Human-in-the-Loop (HITL) decision support. The portfolio optimizer ingests **only 100% structured, point-in-time hard data** (`60% Technical RF + 40% Quantitative Macro Indicator`).
+2. **Zero Look-Ahead Bias Across All Layers:** Every price series, rolling 60-day volatility/correlation matrix, Historical VaR/CVaR calculation, ECB/FRED/ALFRED vintage series, ECB MMSR OIS release (`+21d` lag), and Walk-Forward Random Forest model (`<= T-6` label cutoff) is strictly causal relative to decision close `T-1`.
+3. **Closed-Loop Adversarial Risk Critique:** LangGraph enforces a bounded feedback cycle (`portfolio_manager_node <-> risk_audit_node`, `MAX_RISK_CRITIQUE_ITERS = 3`) so unapproved proposals receive structured violation feedback and self-correct before reaching the human decision-maker.
+4. **Institutional Portfolio Construction (Method A):** Combines **Inverse-Volatility Conviction Sizing (Risk Parity)**, **Smooth Sigmoid VIX/HY OAS Stress Transitions**, **60-Day Pairwise Correlation Guardrail (`<= 0.75`)**, **Anti-Whipsaw Swap Hurdle (`0.10`)**, and a **Hard 1-Day 95% Historical VaR Guardrail**.
 
 ```mermaid
 flowchart TD
-    D["1. Data Pipeline<br/>etf_prices_eur.parquet (50 ETFs)<br/>Neo theo giá đóng cửa Day T-1"]
-    
-    D --> T["2. Technical Analysis Agent<br/>Random Forest Classifier (20 features)<br/>+ Fast Reversal Tactical Guard"]
-    D --> M["3. Macro & News Agent<br/>Fed/ECB RSS + 3 nguồn News RSS<br/>+ VIX, US10Y, DXY, Brent, Gold"]
-    
-    T -->|"Technical Score [-1, +1]<br/>Trọng số 85%"| P["5. Portfolio Manager Agent<br/>Phối trộn Conviction (85/15)<br/>Chọn 4 Top + 1 Defensive<br/>Conviction-Weighted Sizing"]
-    M -->|"Macro Regime & 7 Theme Tilts<br/>Trọng số 15%"| P
-    
-    R["4. Risk Manager Agent<br/>MiFID II Profiles (Cons / Mod / Agg)<br/>Caps, Historical VaR/CVaR 95%"] <-->|"Kiểm duyệt vòng kín &<br/>auto_rebalance_to_limits()"| P
-    
-    T --> C["6. Advisory Copilot Agent<br/>(Mode Advise)<br/>Sinh Mini-Thesis 3 câu"]
-    M --> C
-    
-    P --> H["7. Human-in-the-Loop & Ledger<br/>MANDATE (tự động) vs ADVISE (duyệt/sửa)<br/>PortfolioLedger & Mark-to-Market"]
-    C --> H
+    D["1. Data & Simulation Pipeline<br/>50 EUR ETFs (etf_prices_eur.parquet)<br/>Strict Causal Cutoff: Day T-1 Close"]
+
+    D --> T["2. Technical Analysis Agent<br/>Walk-Forward Random Forest (20 features)<br/>Zero-Lookahead Training &lt;= T-6"]
+    D --> MI["3. Quantitative Macro Indicator Agent<br/>ECB EST/YC + FRED/ALFRED + MMSR OIS (+21d)<br/>Sigmoid Stress Prob (VIX/EMA3 + HY OAS)<br/>10 Asset-Class Smooth Tilts"]
+    D --> NE["4. Qualitative Policy &amp; News Agent<br/>Local Fed/ECB Official PDF Archive<br/>4-Axis Redline Diff + Divergence Alerts<br/>optimizer_weight = 0.0 (HITL ONLY)"]
+
+    T -->|"Technical Score [-1, +1]<br/>Weight: 60%"| PM["5. Portfolio Manager Agent<br/>60/40 Conviction Synthesis<br/>Corr Guard &lt;= 0.75 + Inv-Vol Risk Parity<br/>Swap Hurdle = 0.10 + Max 5 Orders/Session"]
+    MI -->|"10 Smooth Macro Tilts<br/>Weight: 40%"| PM
+
+    PM -->|"Proposed Orders &amp; Weights"| RA["6. Risk Audit Node (RiskManager)<br/>MiFID II Caps + Water-Filling<br/>Hard 1D 95% VaR Guardrail (Method A)<br/>Soft Vol / High-Corr / Ex-Div Advisories"]
+
+    RA -->|"REJECTED (iter &lt; 3)<br/>risk_critique_feedback"| PM
+    RA -->|"APPROVED (or max iters)"| HITL["7. Human-in-the-Loop &amp; Ledger<br/>MANDATE vs. ADVISE (Advisory Copilot)<br/>Belfius QDC Order Execution &amp; Audit Trail"]
+
+    NE -->|"Official PDF Summaries &amp;<br/>Divergence / Binary Event Flags"| HITL
+    T --> AC["Advisory Copilot<br/>Gemini 2.5 Flash Chain + Deterministic Fallback"]
+    MI --> AC
+    NE --> AC
+    AC --> HITL
 ```
 
-### Bảng tóm tắt các Module & Vai trò
+---
 
-| Thành phần | Tệp nguồn chính | Vai trò cốt lõi | Đầu vào $\rightarrow$ Đầu ra |
+## 2. Module Inventory & Data Contracts
+
+| Layer / Agent | Primary Source Files | Core Responsibility | Output Contract / Artifact |
 | :--- | :--- | :--- | :--- |
-| **Data & Universe** | `src/pipeline/etf_universe.py`<br>`src/pipeline/data_loader.py`<br>`src/pipeline/etf_stats.py` | Định danh 50 ETF, tải giá từ Yahoo Finance, quy đổi EUR, tính 6 chỉ số thống kê (CAGR, Vol, MaxDD, Sharpe, Mom 6M, 30d trend). | Yahoo Finance $\rightarrow$ `etf_prices_eur.parquet`, `etf_returns.parquet` |
-| **Simulation Engine** | `src/pipeline/simulation_engine.py` | Quản lý thời gian phiên giao dịch (Day $T$ vs Day $T-1$ Close), bước nhảy ngày (`step`, `jump`), giữ trạng thái `simulation_state.json`. | Ngày giao dịch $T$ $\rightarrow$ Ngày dữ liệu $T-1$, NAV telemetry |
-| **Technical Agent** | `src/agents/technical.py` | Trích xuất 20 chỉ báo kỹ thuật, dự đoán xác suất ETF vượt trội `WORLD` sau 5 ngày bằng Random Forest. | Chuỗi giá lịch sử $\rightarrow$ `TechnicalSignal` (`composite_score` $\in [-1, 1]$) |
-| **Macro & News Agent** | `src/agents/macro.py`<br>`src/pipeline/headline_audit.py`<br>`src/pipeline/headline_llm.py` | Phân tích văn bản Fed/ECB (Apel-Blix Grimaldi & Loughran-McDonald), cào & chấm điểm tin tức RSS, tổng hợp chỉ báo thị trường. | RSS Feeds + yfinance $\rightarrow$ `MacroBriefing` (`macro_regime`, `theme_macro_tilts`) |
-| **Risk Manager Agent** | `src/agents/risk.py` | Kiểm tra ràng buộc MiFID II (tỷ trọng đơn lẻ, nhóm ngành, đòn bẩy, tiền mặt, số lệnh $\le 5$) và tính 95% Historical VaR/CVaR. | `proposed_weights` $\rightarrow$ `RiskEvaluation` (`is_approved`, `adjusted_weights`) |
-| **Portfolio Manager** | `src/agents/portfolio.py` | Kết hợp tín hiệu 85% Technical + 15% Macro, lọc theo yêu cầu khách hàng, chọn tối đa 5 ETF và phân bổ tỷ trọng theo độ tin cậy. | Tech + Macro + Risk $\rightarrow$ `PortfolioProposal` (tối đa 5 lệnh + Memo + 5 ứng viên dự bị) |
-| **Advisory Copilot** | `src/agents/advisory_copilot.py` | Tạo nhận định ngắn (2–3 câu) cho từng ETF khi người dùng tự chọn lệnh mua/bán ở chế độ **ADVISE**. | Tech + Macro + Action $\rightarrow$ `executive_mini_thesis` & `advise_conviction` |
-| **HITL & Ledger** | `src/agents/human_loop.py`<br>`src/pipeline/portfolio_ledger.py` | Giao diện phê duyệt/phản biện `[A]/[C]/[M]/[R]`, hạch toán giao dịch, lưu `trade_history.json` và `portfolio_ledger.parquet`. | Lệnh đã duyệt $\rightarrow$ `LedgerSnapshot` & Audit Logs |
+| **Data & Universe** | `src/pipeline/etf_universe.py`<br>`src/pipeline/data_loader.py`<br>`src/pipeline/ex_dividend.py` | 50 EUR ETF metadata (ISIN, theme, leverage, ACC/DIST), Yahoo Finance FX-adjusted EUR price/return loader, QDC FAQ Q11 ex-dividend monitor. | `data/etf_prices_eur.parquet`<br>`data/etf_returns.parquet` |
+| **Technical Agent** | `src/agents/technical.py` | 20 causal price/momentum/volatility/relative-strength features, pooled `RandomForestClassifier` predicting 5-day excess return over `WORLD`, Fast Reversal Guard. | `TechnicalSignal` (`composite_score` $\in [-1, 1]$, `rf_probability`) |
+| **Quantitative Macro Agent** | `src/agents/macro_indicator.py` | 100% hard-data ECB SDMX (`EST`, `YC`, `MMSR` +21d), FRED/ALFRED point-in-time rates & credit, `yfinance` barometers, Sigmoid `stress_probability`, 10 asset-class tilts. | `MacroIndicatorBriefing` (`recommended_macro_weight = 0.40`, `stress_probability`, `theme_macro_tilts`) |
+| **Qualitative News & Policy Agent** | `src/agents/news_event.py`<br>`src/agents/macro.py` (facade) | Downloads & archives latest official Fed & ECB PDFs locally (`data/central_bank_reports/`), verbatim official Summary/Overview offline fallback, 4-axis Redline Diff, Policy-Market Divergence & Binary Event flags. | `QualitativePolicyNewsBriefing` (`optimizer_weight = 0.0`, strictly HITL) |
+| **Portfolio Manager** | `src/agents/portfolio.py` | 60/40 conviction blend (`resolve_macro_tilt` with inverse ETF sign-flip), 60d pairwise correlation filter (`<= 0.75`), Inverse-Volatility Risk Parity sizing, Case-A/B Net Transition Engine (`<= 5` orders, Swap Hurdle `0.10`, `[THEME CAP TRIM]`, `[VAR-THROTTLED BUY]`, `[VAR DE-RISK TRIM]`). | `PortfolioProposal` (explicit SELL-then-BUY orders $\le 5$, Executive Memo) |
+| **Risk Manager** | `src/agents/risk.py` | MiFID II profiles (`CONSERVATIVE`, `MODERATE`, `AGGRESSIVE`), single/theme/leveraged/cash/order limits, **Method A Hard `max_var_target` Guardrail**, water-filling + proportional VaR de-risking, 60d asset volatilities & correlation matrix, HITL `validate_user_override()`. | `RiskEvaluation` (`is_approved`, `violations`, `warnings`, `var_95_daily_pct`, `adjusted_weights`) |
+| **LangGraph & LLM Router** | `src/orchestration/graph.py`<br>`src/orchestration/state.py`<br>`src/orchestration/logger.py`<br>`src/pipeline/llm_router.py` | Stateful graph with bounded `portfolio_manager_node <-> risk_audit_node` adversarial critique loop (`max 3 iters`), `PROJECT_ROOT`-anchored paths, Gemini 2.5/2.0 Flash failover chain (`gemini-2.5-flash` default). | `AgentState`, `logs/qdc_audit_trail.jsonl` |
+| **Advisory Copilot & HITL** | `src/agents/advisory_copilot.py`<br>`src/agents/human_loop.py`<br>`src/pipeline/portfolio_ledger.py` | Mode Advise mini-thesis generation, human approval/override controls, mark-to-market ledger tracking. | `LedgerSnapshot`, `trade_history.json` |
+| **Automated Validation** | `tests/test_mas_validation.py` | Layer-1 deterministic contract & regression test suite (`pytest` & standalone `python3` compatible). | **17/17 unit & integration tests passing** |
 
 ---
 
-## 2. Giải thích Chi tiết Cơ chế Hoạt động của Từng Agent
+## 3. Detailed Mechanics of Each Agent
 
-### 2.1. Data Agent & Simulation Pipeline
-- **Định danh vũ trụ (`src/pipeline/etf_universe.py`):** Lưu danh sách 50 `ETFMeta` (id, theme, ticker, ISIN, Yahoo symbol `yf_symbol`, tên đầy đủ, tiền tệ, hệ số đòn bẩy `leverage`, cờ `is_leveraged_or_short`).
-- **Tải dữ liệu (`src/pipeline/data_loader.py`):**
-  - Tải 3 năm giá lịch sử (`period="3y"`, `auto_adjust=False`) cho toàn bộ `yf_symbol` kèm tỷ giá `EURUSD=X`.
-  - Nếu `etf.currency == "USD"`, quy đổi sang EUR bằng phép chia `series / eur_usd`; sau đó dùng `.ffill()` để lấp ngày nghỉ lễ và lưu ra `data/etf_prices_eur.parquet`, `data/etf_returns.parquet`, `data/etf_volatility.parquet`, `data/etf_correlation_matrix.csv`.
-- **Neo thời gian chống nhìn trước (`src/pipeline/simulation_engine.py`):**
-  - Hàm `resolve_dates(trading_date_str)` tìm ngày giao dịch gần nhất trong tập dữ liệu giá **nhỏ hơn hẳn** ngày $T$ để làm `as_of_market_date` ($T-1$). Mọi tính toán giá khớp lệnh và thống kê đều cắt dữ liệu tại `df.loc[:as_of_date]`.
+### 3.1. Data Pipeline & Causal Time Anchor
+- **Universe:** 50 EUR-denominated ETFs (`src/pipeline/etf_universe.py`), including equity regions/sectors, thematic assets, fixed income (`US TREASURY 20Y`, `EUR GOVT BOND`, `HIGHY BOND`, `GLOBAL AGG BOND`), money market (`OVERNIGHT CASH` / `XEON.DE`), precious metals, digital assets, and leveraged/inverse products.
+- **Path Independence:** All file references (`etf_prices_eur.parquet`, `etf_returns.parquet`, macro caches, audit logs) are anchored to `PROJECT_ROOT = Path(__file__).resolve().parents[2]`, making the MAS completely immune to Working Directory (CWD) changes.
+- **Causal Cutoff:** On trading day $T$, every agent evaluates strictly on market data `<= T-1 Close` (`as_of_date`).
 
----
+### 3.2. Technical Analysis Agent (Random Forest Alpha)
+- **Feature Engineering (`src/agents/technical.py`):** 20 strictly causal features per ETF across 5 families: moving average distances (`dist_sma20`, `dist_sma50`, `ema20_sma50_ratio`), multi-horizon momentum & acceleration (`roc_5d/10d/21d/63d`, `mom_accel_5_21`), oscillators (`rsi_14`, `rsi_slope_3d`, `macd_hist_norm`), volatility & Bollinger bands (`realized_vol_20d/63d`, `boll_bandwidth`, `boll_pct_b`, `boll_pct_b_delta`), relative strength vs. `WORLD` (`rel_roc21_vs_world`, `rel_roc63_vs_world`), and metadata (`is_leveraged`, `theme_code`).
+- **Target & Walk-Forward Discipline:** Binary outperformance vs. `WORLD` over the next 5 trading days:
+  $$y_{i,t} = \mathbb{1}\left[\left(\frac{P_{i,t+5}}{P_{i,t}} - 1\right) - \left(\frac{P_{\text{WORLD},t+5}}{P_{\text{WORLD},t}} - 1\right) > 0\right]$$
+  In backtesting, the Random Forest (`200` trees, `max_depth=6`, `min_samples_leaf=25`) is re-trained strictly on observations $t \le T-6$ so every 5-day forward label ends on or before $T-1$ (`Zero_Lookahead_OK = True`).
+- **Score Mapping:** $\text{composite\_score} = 2 \cdot P(y=1 \mid X_t) - 1 \in [-1, +1]$, adjusted by the Fast Reversal Tactical Guard (`-0.08` if `mom_accel_5_21 < -8%`, `+0.05` if `> +8%`).
 
-### 2.2. Technical Analysis Agent (Random Forest Alpha)
-Tệp nguồn: `src/agents/technical.py`
+### 3.3. Quantitative Macro Indicator Agent (100% Hard Data, Smooth Sigmoid)
+Source: `src/agents/macro_indicator.py`.
+- **4 Structured Data Layers:**
+  1. **ECB SDMX Daily Rates:** `EST` (€STR) and `YC` (Euro Area AAA 3M/2Y/10Y yields).
+  2. **FRED / ALFRED Daily US Rates & Credit:** `DFF`, `DGS2`, `DGS10`, `T10YIE` (10Y breakeven inflation), `DFII10` (10Y TIPS real yield), `BAMLH0A0HYM2` (US HY OAS). Weekend rows (`dayofweek >= 5`) are stripped *before* `.ffill()` and `.shift(5)/(20)` to preserve exact business-day repricing velocities.
+  3. **ECB MMSR Structural OIS:** 1M/12M/2Y/10Y spot OIS shifted forward by `+21` calendar days (~15 TARGET business days publication lag).
+  4. **Market Barometers:** `VIX`, `Brent`, `DXY`, `EUR/USD`, `Gold` strictly sliced `<= as_of_date`.
+- **Continuous $C^\infty$ Sigmoid Stress Probability (Replaces Binary `VIX > 22.0` Cliff):**
+  $$\text{VIX}_{\text{eff}} = 0.60 \cdot \text{VIX}_t + 0.40 \cdot \text{EMA}_3(\text{VIX})_t, \qquad \sigma(x; x_0, s) = \frac{1}{1 + e^{-(x - x_0)/s}}$$
+  $$p_{\text{VIX}} = \sigma(\text{VIX}_{\text{eff}}; 22.0, 3.0), \quad p_{\text{credit}} = 1 - \big(1 - \sigma(\text{HY\_OAS}; 4.50, 0.60)\big)\big(1 - \sigma(\Delta_{20d}\text{HY\_OAS}; 50, 20)\big)$$
+  $$p_{\text{stress}} = 1 - (1 - p_{\text{VIX}})(1 - p_{\text{credit}}) \in [0, 1]$$
+  All **10 granular asset-class tilts** (`Technology`, `European Equities`, `Emerging Markets`, `Energy & Commodities`, `Precious Metals`, `Govt Bonds (Long Duration)`, `High Yield Credit`, `Money Market (Cash)`, `Defensive Equities`, `Digital Assets`) smoothly interpolate between normal macro dynamics and stressed defensive targets via $(1 - p_{\text{stress}})\,\text{tilt}_{\text{normal}} + p_{\text{stress}}\,\text{tilt}_{\text{stress}}$ (plus smooth stagflation blending so long-duration bonds are penalized during oil/inflation shocks).
+- **Hysteresis Regime Labeling:** `RISK_OFF` (triggering leverage lock) activates only when $p_{\text{stress}} \ge 0.65$, eliminating single-day flip-flops around `VIX = 22.0`.
+- **Production Optimizer Weight:** Fixed at **`40%` Macro / `60%` Technical Smooth Tilts** (`recommended_macro_weight = 0.40`, `enable_regime_budgeting = False`), empirically validated as #1 in the 2024–2026 walk-forward sensitivity study (`+53.43%` return, `0.876` Sharpe, `-18.83%` Max DD, `0.904` Calmar).
 
-#### Cơ chế trích xuất đặc trưng (20 Features)
-Với mỗi ETF có ít nhất 65 phiên giao dịch, hàm `extract_features_single_series()` tính toán 5 nhóm đặc trưng:
-1. **Xu hướng đường trung bình (3 features):** `dist_sma20` ($P/\text{SMA}_{20}-1$), `dist_sma50` ($P/\text{SMA}_{50}-1$), `ema20_sma50_ratio`.
-2. **Động lượng đa khung & gia tốc đảo chiều (5 features):** `roc_5d`, `roc_10d`, `roc_21d`, `roc_63d`, và `mom_accel_5_21` ($\text{ROC}_{5d} - \text{ROC}_{21d}$).
-3. **Dao động & suy kiệt xu hướng (3 features):** `rsi_14` (Wilder RSI 14 ngày), `rsi_slope_3d` (độ dốc RSI 3 ngày chia 100), `macd_hist_norm` (MACD histogram chuẩn hóa theo giá).
-4. **Biến động & dải Bollinger (5 features):** `realized_vol_20d`, `realized_vol_63d` (độ lệch chuẩn log-return năm hóa), `boll_bandwidth`, `boll_pct_b`, `boll_pct_b_delta` (biến thiên %B trong 3 ngày).
-5. **Sức mạnh tương đối & Metadata (4 features):** `rel_roc21_vs_world`, `rel_roc63_vs_world` (vượt trội so với `WORLD`), `is_leveraged` (0/1), `theme_code` (mã hóa số nguyên của 20 theme).
+### 3.4. Qualitative Policy & News Event Agent (HITL Only — 0% Optimizer Weight)
+Source: `src/agents/news_event.py`.
+- **Strict Isolation:** `optimizer_weight = 0.0` (hard-enforced in schema & tests). Never injects noisy headline sentiment into portfolio weights.
+- **Official Central Bank PDF Archiving & Verbatim Offline Fallback:** Automatically downloads and stores official Fed (`monetary*.pdf`, `mprfullreport.pdf`) and ECB (`ecb.fsr*.pdf`, `eb*.pdf`) reports locally under `data/central_bank_reports/{fed,ecb}/`. When offline or without LLM access, extracts verbatim official *Executive Summary / Overview* sections from the archived PDFs rather than synthetic hardcoded boilerplate.
+- **HITL Decision Support Outputs:** 4-Axis Redline Diff Tone Shift (current vs. prior official Fed/ECB statement), Policy-Market Divergence flags (hawkish/dovish central bank tone vs. market-implied 2Y/€STR path), and Binary Event Risk Alerts (FOMC/ECB meeting & CPI/NFP windows).
 
-#### Mô hình Machine Learning & Chuyển đổi Điểm số
-- **Bài toán phân loại nhị phân (`train_rf_model()`):**
-  - Nhãn mục tiêu: ETF có sinh lời vượt trội `WORLD` trong 5 phiên tiếp theo hay không:
-    $$y_{i,t} = \mathbb{1}\left[\left(\frac{P_{i,t+5}}{P_{i,t}} - 1\right) - \left(\frac{P_{\text{WORLD},t+5}}{P_{\text{WORLD},t}} - 1\right) > 0\right]$$
-  - Thuật toán: `RandomForestClassifier(n_estimators=200, max_depth=6, min_samples_leaf=25, max_features='sqrt', random_state=42)` huấn luyện gộp (pooled panel) trên toàn bộ 50 ETF và lưu cache tại `data/rf_technical_model.joblib`.
-- **Ánh xạ xác suất thành điểm số (`evaluate_etf_technical()`):**
-  - Lấy xác suất lớp 1: $p = P(y=1 \mid X_t)$.
-  - Chuyển về thang $[-1, +1]$: $\text{composite\_score} = 2p - 1$.
-  - **Fast Reversal Tactical Guard (dòng 344–347):**
-    - Nếu $\text{mom\_accel\_5\_21} < -8\%$ và $\text{score} > 0$: trừ phạt `-0.08` (giữ sàn `0.01`).
-    - Nếu $\text{mom\_accel\_5\_21} > +8\%$ và $\text{score} > 0$: thưởng thêm `+0.05` (trần `1.0`).
-  - Phân loại nhãn xu hướng: `BULLISH` ($p \ge 0.56$), `BEARISH` ($p \le 0.44$), `NEUTRAL` (còn lại).
-  - Tự động sinh chuỗi lý do giải thích (`summary_reason`) và lưu kết quả theo ngày trong `_TECH_SIGNALS_CACHE`.
+### 3.5. Portfolio Manager Agent (60/40 Smooth Tilts, Inverse-Vol Sizing & Correlation Guard)
+Source: `src/agents/portfolio.py`.
+1. **Conviction Synthesis (`60% Tech / 40% Macro`):**
+   $$\text{Conviction}_i = 0.60 \cdot \text{TechScore}_i + 0.40 \cdot \text{resolve\_macro\_tilt}(i)$$
+   `resolve_macro_tilt()` maps Fixed Income into 3 distinct buckets (`Govt Bonds`, `High Yield Credit`, `Money Market`) and automatically **negates** the underlying macro tilt for Inverse/Short ETFs (`STOXX SHORT`, `S&P 500 SHORT`).
+2. **Correlation-Aware Top-5 Selection (Anti-False-Diversification):**
+   - Computes trailing 60-day return correlation matrix strictly `<= as_of_date`.
+   - Enforces `MAX_PAIRWISE_CORR = 0.75` (with fallback `0.88` only if fewer than 5 eligible ETFs exist) across both Case A (fresh deployment) and Case B (active rebalancing against remaining non-exited holdings), preventing correlated twins under distinct theme names from crowding into the portfolio.
+   - Caps leveraged slots (`max_lev_slots`) and theme counts upfront so no Top-5 slot is wasted on an ETF that `RiskManager` would zero out.
+3. **Inverse-Volatility Conviction Sizing (Risk Parity) + Cap-Aware Water-Filling:**
+   $$\text{Score}_i = \frac{\max(0.05,\; \text{Conviction}_i + \text{shift})}{\max(0.08,\; \sigma_{60d,i})}, \qquad \text{Cap}_i = \min\!\left(c_{\max},\; \max\!\left(0.04,\; c_{\max} \cdot \min\!\left(1,\; \frac{1.50\,\sigma_{\text{target}}}{\sigma_{60d,i}}\right)\right)\right)$$
+   Water-filling distributes deployable capital proportionally to $\text{Score}_i$ up to $\text{Cap}_i$, eliminating Day-1 dead cash leakage on moderate-volatility baskets while keeping standalone risk contributions balanced across high-volatility assets.
+4. **Net Portfolio Transition Engine (Case B — Strict `<= 5` Orders/Session, Zero Silent Liquidation):**
+   - **Step B0 / B0b:** Mandatory compliance sells for mandate exits, single-asset drift (`> cap + 0.1%`), theme concentration drift (`> max_theme_weight + 0.1%`, `[THEME CAP TRIM]`), and combined leveraged drift (`[LEVERAGE CAP TRIM]`).
+   - **Step B1:** Cash buffer restoration including micro-trim fallback (`[CASH BUFFER TRIM]`) whenever cash drifts below `min_cash_buffer`.
+   - **Step B2–B4:** Excess cash deployment & alpha-positive rotation pairs requiring **`SWAP_CONVICTION_HURDLE = 0.10`** (up from `0.03`), strictly enforcing `SELL` orders before `BUY` orders and `Count(SELL) + Count(BUY) <= 5`.
+   - **Step B5 (Post-Trade VaR Guardrail):** Automatically throttles/drops new `BUY` orders (`[VAR-THROTTLED BUY]`) or trims highest risk-contribution incumbents (`w_i · σ_60d,i`, `[VAR DE-RISK TRIM]`) if post-trade 1D 95% VaR exceeds `max_var_target`.
 
----
+### 3.6. Risk Manager Agent (MiFID II Profiles & Method A Hard VaR Guardrail)
+Source: `src/agents/risk.py`.
 
-### 2.3. Macro & News Agent (Central Bank NLP + News + Market)
-Tệp nguồn: `src/agents/macro.py`, `src/pipeline/headline_audit.py`, `src/pipeline/headline_llm.py`
+| Constraint Parameter | `CONSERVATIVE` | `MODERATE` (Default) | `AGGRESSIVE` | Enforcement Mode |
+| :--- | :---: | :---: | :---: | :---: |
+| Single Asset Cap (`max_single_weight`) | 12.0% | **18.0%** | 20.0% | Hard Violation |
+| Thematic Cap (`max_theme_weight`) | 25.0% | **35.0%** | 35.0% | Hard Violation |
+| Combined Leveraged Cap (`max_leveraged_total`) | 0.0% | **5.0%** | 15.0% | Hard Violation |
+| Single Leveraged Cap (`max_single_leveraged`) | 0.0% | **5.0%** | 8.0% | Hard Violation |
+| Minimum Cash Buffer (`min_cash_buffer`) | 20.0% | **10.0%** | 5.0% | Hard Violation |
+| Max Orders / Session (`max_daily_orders`) | 5 | **5** | 5 | Hard Violation |
+| **1-Day 95% Historical VaR (`max_var_target`)** | **1.20%** | **2.00%** | **3.50%** | **Hard Violation (Method A)** |
+| Annualized Vol Target (`max_volatility_target`) | 12.0% | **18.0%** | 28.0% | Soft Advisory Warning |
+| Pairwise 60d Correlation (`> 0.80`) | Advisory | Advisory | Advisory | Soft Advisory (Hard Filtered at `0.75` in PM) |
 
-Agent này tổng hợp 4 nguồn thông tin độc lập với bộ nhớ đệm TTL 15 phút (in-memory) và 30 phút (disk):
+- **Auto-Projection (`auto_rebalance_to_limits`):** Clamps single/leveraged/theme caps → performs iterative water-filling redistribution → enforces cash buffer → applies **Proportional Hard VaR De-Risking** ($k = 0.985 \cdot \text{max\_var\_target} / |\text{VaR}_{95}|$) into Cash whenever 1D 95% Historical VaR breaches the profile's limit.
+- **HITL Override Audit:** `validate_user_override(manual_weights, order_count=..., as_of_date=...)` enforces the exact same causal constraints on human overrides in `ADVISE` mode.
 
-#### Trụ cột 1: Phân tích Diễn văn Ngân hàng Trung ương (Fed & ECB)
-- Tự động cào RSS chính thức của **Fed** (`federalreserve.gov/feeds/press_monetary.xml`) và **ECB** (`ecb.europa.eu/rss/press.html`), lưu cache cục bộ (`central_bank_cache.json`, `ecb_central_bank_cache.json`), có văn bản dự phòng (fallback) nếu mất mạng.
-- Chấm điểm định lượng bằng hàm `analyze_central_bank_text()` dựa trên 2 bộ từ điển học thuật kèm cửa sổ phủ định 3 từ (`NEGATION_WORDS`) và kiểm tra từ ghép (bigram):
-  - **Apel & Blix Grimaldi (2014) Hawkish-Dovish Index:**
-    $$\text{HD} = \frac{\text{Hawk} - \text{Dove}}{\text{Hawk} + \text{Dove} + 10^{-6}} \in [-1.0, +1.0]$$
-  - **Loughran-McDonald (2011) Uncertainty %:** Tỷ lệ từ bất định (`LM_UNCERTAINTY`) trên tổng số token.
-  - **Transatlantic Policy Spread:** $\text{Spread} = \text{Fed\_HD} - \text{ECB\_HD}$.
+### 3.7. LangGraph Adversarial Risk Critique Loop & LLM Router
+- **Bounded Critique Loop (`src/orchestration/graph.py`):** Both `build_advisory_graph()` and `build_qdc_graph()` wire `portfolio_manager_node -> risk_audit_node` with conditional edge `_route_after_risk_audit`: if `is_approved == False` and `critique_iteration < 3`, routes back to `portfolio_manager_node` with structured `risk_critique_feedback` and logs `RISK_CRITIQUE_AUDIT`.
+- **LLM Router (`src/pipeline/llm_router.py`):** Uses verified Gemini production chain `["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash", "gemini-2.0-flash-lite"]` with automatic 429/404 failover and 100% deterministic offline fallback.
 
-#### Trụ cột 2: Luồng Tin Tức Thời Gian Thực (3 Nguồn RSS + Backtest Fallback)
-- Cửa sổ thời gian mặc định **5 ngày** (tối đa **30 ngày**), lọc nghiêm ngặt các bài báo có `pub_date` nằm trong $[T - \text{lookback}, T]$.
-- Nếu $T$ cách hiện tại $< 3$ ngày, cào trực tiếp từ:
-  - **Source A:** 4 truy vấn Google News RSS (Monetary Policy, Macro & Inflation, Geopolitics & Energy, Markets & Equities).
-  - **Source B:** Yahoo Finance news của 12 mã đại diện (`SPY`, `QQQ`, `CSX5.L`, `SMH`, `GLD`, `BZ=F`, `XLE`, `URA`, `XLF`, `EEM`, `INDA`, `^VIX`).
-  - **Source C:** CNBC Economy & CNBC Finance RSS.
-- Nếu số tin thu thập $< 15$ (ví dụ khi backtest quá khứ), đọc lại từ `logs/news_headlines_audit.jsonl`; nếu vẫn thiếu thì gọi `generate_historical_backtest_headlines()` để tạo tin tức mô phỏng nhất quán từ biến động giá lịch sử 5 ngày của các ETF.
-- **Chấm điểm tin tức (`analyze_headline_stream()`):**
-  - **Tier 1 (Nếu có `GEMINI_API_KEY`):** Gửi tối đa 25 tiêu đề trong 1 batch tới `ChatGoogleGenerativeAI` với Structured Output Pydantic (`HeadlineStreamAnalysis`).
-  - **Tier 2 (Deterministic Fallback):** Đếm từ điển `LM_POSITIVE` / `LM_NEGATIVE` và cộng/trừ `±0.08` cho từng cụm ngành khớp từ khóa (`THEME_KEYWORDS`), giới hạn trong $[-0.30, +0.30]$.
-
-#### Trụ cột 3: Chỉ báo Thị trường Định lượng (`fetch_market_macro_indicators()`)
-- Tải 5 ngày gần nhất từ `yfinance` cho 6 chỉ số: **VIX** (`^VIX`), **US10Y** (`^TNX`), **DXY** (`DX-Y.NYB`), **BRENT** (`BZ=F`), **GOLD** (`GC=F`), **EURUSD** (`EURUSD=X`).
-
-#### Trụ cột 4: Tổng hợp Chế độ Vĩ mô (Regime) & Độ nghiêng Ngành (Theme Tilts)
-- **Phân loại Regime (dòng 916–934):**
-  - `RISK_OFF` (sentiment `-0.40`): nếu $\text{VIX} > 22$, hoặc ($\max(\text{Fed\_HD}, \text{ECB\_HD}) > 0.4$ và $\text{US10Y} > 4.6$), hoặc `news_regime == "HEADLINE_PANIC"`.
-  - `RISK_ON` (sentiment `+0.50`): nếu $\text{VIX} < 16$, $\max(\text{Fed\_HD}, \text{ECB\_HD}) \le 0.25$, và `headline_sentiment >= 0`.
-  - `NEUTRAL` (sentiment `+0.15`): các trường hợp còn lại.
-- **Tính `theme_macro_tilts` cho 7 cụm ngành** (`Technology`, `European Equities`, `Emerging Markets`, `Energy & Commodities`, `Precious Metals`, `Defensive Sectors`, `Digital Assets`):
-  $$\text{FinalTilt}_k = \text{clip}\Big(\text{StructuralTilt}_k + 0.35 \times \text{HeadlineTilt}_k,\; -1.0,\; +1.0\Big)$$
-
----
-
-### 2.4. Risk Manager Agent (MiFID II Compliance Gate)
-Tệp nguồn: `src/agents/risk.py`
-
-Đóng vai trò "người gác cổng" tuân thủ nội bộ theo 3 hồ sơ rủi ro MiFID II:
-
-| Tham số ràng buộc | `CONSERVATIVE` | `MODERATE` (Mặc định) | `AGGRESSIVE` |
-| :--- | :---: | :---: | :---: |
-| Tỷ trọng tối đa 1 ETF (`max_single_weight`) | 12% | 18% | 20% |
-| Tỷ trọng tối đa 1 Theme (`max_theme_weight`) | 25% | 35% | 35% |
-| Tổng đòn bẩy / bán khống (`max_leveraged_total`) | 0% | 5% | 15% |
-| Đòn bẩy tối đa 1 mã (`max_single_leveraged`) | 0% | 5% | 8% |
-| Đệm tiền mặt tối thiểu (`min_cash_buffer`) | 20% | 10% | 5% |
-| Mục tiêu Biến động năm (`max_volatility_target`) | 12% | 18% | 28% |
-| Số lệnh tối đa mỗi phiên (`max_daily_orders`) | 5 | 5 | 5 |
-
-- **Kiểm tra (`evaluate_portfolio()`):** Kiểm tra lần lượt 6 điều kiện cứng (số lệnh $\le 5$, tổng đầu tư $\le 100\%$, đệm tiền mặt, trần 1 mã, trần đòn bẩy, trần nhóm ngành). Nếu có bất kỳ vi phạm nào (`len(violations) > 0`), gán `is_approved = False` và gọi `auto_rebalance_to_limits()` để cắt gọt trọng số về vùng hợp lệ.
-- **Đo lường rủi ro đuôi (`compute_portfolio_var()`):** Dùng ma trận lợi nhuận lịch sử `data/etf_returns.parquet` tính lợi nhuận danh mục $r_p = R \cdot w$, từ đó suy ra **Annualized Volatility**, **1-Day 95% Historical VaR** (phân vị 5%) và **CVaR / Expected Shortfall** (trung bình các ngày tệ hơn phân vị 5%).
+### 3.8. Advisory Copilot, HITL Governance & Portfolio Ledger
+- **`MANDATE` Mode:** Autonomous end-to-end execution with full compliance audit trail.
+- **`ADVISE` Mode:** `AdvisoryCopilot` (`src/agents/advisory_copilot.py`) synthesizes a concise 3-sentence quantitative mini-thesis per user-selected ETF using Technical RF + Quantitative Macro + Qualitative HITL alerts; any manual weight adjustments are gated by `RiskManager.validate_user_override()`.
 
 ---
 
-### 2.5. Portfolio Manager Agent (Synthesis & Conviction Sizing)
-Tệp nguồn: `src/agents/portfolio.py`
+## 4. Audit Resolution Ledger (Technical & Financial Logic Fixes)
 
-Quy trình ra quyết định của `construct_portfolio()` gồm 7 bước:
-1. **Phân tích ý kiến khách hàng (`parse_user_arguments()`):** Quét chuỗi văn bản `user_arguments` bằng từ khóa để xác định danh sách loại trừ (`excluded_tickers`), ưu tiên (`boosted_tickers`), cấm đòn bẩy (`avoid_leveraged`) và tăng đệm tiền mặt (`+8%`).
-2. **Tính điểm tin cậy (`compute_conviction_scores()`):**
-   - Ánh xạ 20 theme của `ETF_UNIVERSE` về 7 cụm ngành vĩ mô thông qua từ điển `THEME_NORM_MAP`.
-   - Phối trộn **85% Technical + 15% Macro**:
-     $$\text{Conviction}_i = \text{clip}\big(0.85 \times \text{TechScore}_i + 0.15 \times \text{MacroTilt}_{\text{cluster}(i)} + 0.30 \cdot \mathbb{1}_{\text{boosted}},\; -1.0,\; +1.0\big)$$
-3. **Đặt Đệm tiền mặt động & Quyền dùng đòn bẩy:** Thay đổi theo cặp `(risk_profile, macro_regime)`. Ví dụ ở `MODERATE`: `RISK_ON` lấy 8% cash (cho phép đòn bẩy), `NEUTRAL` lấy 10% (cấm đòn bẩy), `RISK_OFF` lấy 12% (cấm đòn bẩy).
-4. **Chọn 4 ETF tốt nhất + Vị trí số 5 (Defensive Pool):**
-   - Chọn 4 ETF có điểm Conviction cao nhất sau khi lọc các mã bị cấm / quá rủi ro.
-   - Với vị trí thứ 5: Nếu ở chế độ `RISK_OFF`, `STAGFLATION`, hoặc hồ sơ `CONSERVATIVE`, hệ thống chọn ETF có Conviction $\ge 0$ cao nhất từ **Defensive Pool** (`EUR GOVT BOND`, `GLOBAL AGG BOND`, `US TREASURY 20Y`, `WORLD MIN VOL`, `STAPLES`, `HEALTH CARE`, `GOLD`, `OVERNIGHT CASH`). Nếu tất cả đều âm thì chọn `OVERNIGHT CASH`. Nếu ở `RISK_ON`/`NEUTRAL`, chọn tiếp ETF xếp hạng cao kế tiếp.
-5. **Phân bổ tỷ trọng theo độ tin cậy (Conviction-Weighted Sizing):**
-   - Dịch chuyển điểm để dương hóa (`shift = max(0, -min_c + 0.05)`), chia vốn khả dụng tỷ lệ thuận với điểm số dương, kẹp trong khoảng $[5\%, \text{max\_single\_cap}]$, rồi chuẩn hóa lại nếu vượt vốn khả dụng.
-6. **Kiểm duyệt vòng kín với Risk Manager:** Gọi `risk_manager.evaluate_portfolio(raw_weights)`. Nếu bị từ chối, nhận `adjusted_weights` và kiểm duyệt lại.
-7. **Tạo lệnh, Memo & 5 Ứng viên dự bị (Rank 6–10):** Xuất danh sách tối đa 5 `OrderItem` (hiện luôn gắn `action="BUY"`), ghép chuỗi `executive_memo` và đóng gói `alternative_candidates` cho tính năng đổi mã (`Swap`).
+| Category | ID | Issue Identified in System Audit | Resolution Implemented | Verification |
+| :--- | :---: | :--- | :--- | :--- |
+| **Technical P0** | T1 | Non-existent `gemini-3.5-flash`..`3.8-flash` defaults | Replaced with `gemini-2.5-flash` → `2.0-flash-lite` chain across 4 files | `test_llm_router_uses_real_gemini_models` |
+| **Technical P0** | T2 | Day-1 `45.2%` dead cash leakage (2 leveraged ETFs picked, no water-filling) | Cap-aware `max_lev_slots` selection + iterative water-filling in PM & Risk | `test_portfolio_day1_no_cash_leakage_*` |
+| **Technical P0** | T3 | Case-B missing theme/single/leverage drift trims (`Risk_Approved=False`) | Tightened single trim (`+0.1%`), added Step B0 `[THEME CAP TRIM]`, B0b `[LEVERAGE CAP TRIM]`, B1 `[CASH BUFFER TRIM]` | `test_portfolio_case_b_trims_drifted_theme_cap_*` |
+| **Technical P1** | T4 | CWD-dependent relative `data/` & `logs/` paths | Anchored all paths to `PROJECT_ROOT` (`0` relative paths remaining) | `test_risk_manager_loads_returns_independent_of_cwd` |
+| **Technical P1** | T5 | Linear LangGraph without Risk critique feedback loop | Added `risk_audit_node` + conditional revision loop (`MAX_RISK_CRITIQUE_ITERS = 3`) | `test_langgraph_adversarial_critique_loop_*` |
+| **Technical P1** | T6 | `validate_user_override()` dropped `order_count` & `as_of_date` | Updated signature & forwarded both args to `evaluate_portfolio()` | `test_risk_manager_validate_user_override_*` |
+| **Technical P1** | T7 | No automated Layer-1 regression test suite | Built `tests/test_mas_validation.py` (**17 tests**) | **17/17 PASSED (exit code 0)** |
+| **Financial #1** | F1 | Volatility-blind sizing & dead `max_var_target` parameter | **Method A:** Inverse-Volatility Conviction Sizing + Hard `max_var_target` Guardrail + Case-B `[VAR-THROTTLED BUY]` / `[VAR DE-RISK TRIM]` | 3 dedicated tests + Nov 2026 audit |
+| **Financial #2** | F2 | Binary `VIX > 22.0` cliff causing 0.40–0.57 tilt jumps & whipsaw | Continuous $C^\infty$ Sigmoid `stress_probability` (VIX/EMA3 + HY OAS) + Hysteresis (`>= 0.65`) | `test_macro_sigmoid_smooth_transition_across_vix_22` |
+| **Financial #3** | F3 | Hidden correlation ("False Diversification" across theme labels) | Point-in-time 60d correlation matrix + `MAX_PAIRWISE_CORR = 0.75` guard in Case A & Case B | `test_correlation_guardrail_prevents_false_diversification` |
+| **Financial #4** | F4 | Hyper-sensitive `SWAP_CONVICTION_HURDLE = 0.03` | Raised to **`0.10`** to eliminate noisy 3-day round-trips | `test_swap_conviction_hurdle_010_blocks_noisy_whipsaw` |
 
 ---
 
-### 2.6. Advisory Copilot Agent (Mode Advise Mini-Thesis)
-Tệp nguồn: `src/agents/advisory_copilot.py`
+## 5. Empirical Validation & QDC November 2026 Backtest Results
 
-- Chỉ dùng trong **Mode Advise** khi người dùng tự chọn 5 slot ETF và hành động `BUY` / `SELL` trên Dashboard.
-- Tính `advise_conviction = 0.85 * composite_score + 0.15 * macro_tilt`.
-- Dùng câu lệnh điều kiện `if/elif/else` theo `action`, `trend`, `rsi_14`, và `macro_tilt` để ghép ra một đoạn **Mini-Thesis gồm 3 câu** (1 câu kỹ thuật + 1 câu vĩ mô + 1 câu lưu ý rủi ro).
+Tested under exact **QDC Competition Rules** (Monday & Thursday trading schedule, 9 sessions in November 2026, max 5 orders/session, T-1 Close valuation per QDC FAQ Q1, Walk-Forward Random Forest re-trained strictly `<= T-6` before every session — **100% Zero Look-Ahead Bias**):
+
+| Metric (Nov 2 → Nov 30, 2026 — Exact QDC Q1 T-1 Close) | Pre-Upgrade Baseline | After Flaw #1 (Method A) | **Production v2.5 (All Fixes)** | Benchmark: MSCI WORLD |
+| :--- | :---: | :---: | :---: | :---: |
+| **Total Return / Final NAV (€10,000 start)** | `-6.42%` (`€9,357.77`) | `-5.22%` (`€9,478.39`) | **`-0.97%` (`€9,903.10`)** (`+545 bps`) | `-0.76%` (`€9,924.05`) |
+| **Realized Annualized Volatility** | `39.90%` | `33.91%` | **`19.14%`** *(lower than MSCI World)* | `26.21%` |
+| **Maximum Drawdown** | `-16.03%` | `-13.18%` | **`-6.87%`** *(beats MSCI World)* | `-7.13%` |
+| **Worst Single-Day Shock (Nov 20)** | `-5.28%` | `-4.29%` | **`-1.32%`** *(4× tail loss reduction)* | `-3.21%` |
+| **Sharpe / Sortino Ratio** | `-1.80` / `-1.86` | `-1.73` / `-1.83` | **`-0.52` / `-0.62`** | `-0.22` / `-0.22` |
+| **Total Orders / Turnover (€)** | `33` / `€36,344` | `34` / `€26,016` | **`23` / `€14,987`** (`-58.8%` churn) | `1` / `€10,000` |
+| **Session Compliance (`Risk_Approved` / `VaR ≤ 2%` / `MaxCorr ≤ 0.75`)** | Partial drift breaches | `9/9` VaR compliant | **`9/9` (`100%`) Approved, `0` Violations, `MaxCorr ≤ 0.73`** | N/A |
+
+---
+---
+
+# PART II — PHIÊN BẢN TIẾNG VIỆT
+
+## Mục Lục (Tiếng Việt)
+1. [Tổng quan Kiến trúc Hệ thống & Luồng Điều phối](#1-tổng-quan-kiến-trúc-hệ-thống--luồng-điều-phối)
+2. [Danh mục Module & Hợp đồng Dữ liệu](#2-danh-mục-module--hợp-đồng-dữ-liệu)
+3. [Cơ chế Hoạt động Chi tiết của Từng Agent](#3-cơ-chế-hoạt-động-chi-tiết-của-từng-agent)
+   - [3.1. Đường ống Dữ liệu & Neo Thời gian Nhân quả](#31-đường-ống-dữ-liệu--neo-thời-gian-nhân-quả)
+   - [3.2. Technical Analysis Agent (Random Forest Alpha)](#32-technical-analysis-agent-random-forest-alpha)
+   - [3.3. Quantitative Macro Indicator Agent (100% Dữ liệu Cứng, Chuyển tiếp Sigmoid Mượt)](#33-quantitative-macro-indicator-agent-100-dữ-liệu-cứng-chuyển-tiếp-sigmoid-mượt)
+   - [3.4. Qualitative Policy & News Event Agent (Chỉ phục vụ HITL — Trọng số Tối ưu hóa 0%)](#34-qualitative-policy--news-event-agent-chỉ-phục-vụ-hitl--trọng-số-tối-ưu-hóa-0)
+   - [3.5. Portfolio Manager Agent (60/40 Smooth Tilts, Định cỡ Nghịch đảo Biến động & Chặn Tương quan)](#35-portfolio-manager-agent-6040-smooth-tilts-định-cỡ-nghịch-đảo-biến-động--chặn-tương-quan)
+   - [3.6. Risk Manager Agent (Hồ sơ MiFID II & Rào chắn Cứng VaR Phương án A)](#36-risk-manager-agent-hồ-sơ-mifid-ii--rào-chắn-cứng-var-phương-án-a)
+   - [3.7. Vòng lặp Phản biện Rủi ro LangGraph & LLM Router](#37-vòng-lặp-phản-biện-rủi-ro-langgraph--llm-router)
+   - [3.8. Advisory Copilot, Quản trị HITL & Sổ cái Danh mục](#38-advisory-copilot-quản-trị-hitl--sổ-cái-danh-mục)
+4. [Bảng Theo dõi Khắc phục Kiểm toán (Lỗi Kỹ thuật & Lỗ hổng Logic Tài chính)](#4-bảng-theo-dõi-khắc-phục-kiểm-toán-lỗi-kỹ-thuật--lỗ-hổng-logic-tài-chính)
+5. [Kết quả Kiểm chứng Thực nghiệm & Backtest QDC Tháng 11/2026](#5-kết-quả-kiểm-chứng-thực-nghiệm--backtest-qdc-tháng-112026)
 
 ---
 
-### 2.7. Human-in-the-Loop (HITL) & Portfolio Ledger
-Tệp nguồn: `src/agents/human_loop.py`, `src/pipeline/portfolio_ledger.py`, `src/orchestration/graph.py`
+## 1. Tổng quan Kiến trúc Hệ thống & Luồng Điều phối
 
-- **HumanInTheLoopAgent (luồng CLI LangGraph):**
-  - Nếu `service_model == "MANDATE"`: tự động khớp lệnh vào sổ cái (`PortfolioLedger`) và ghi log `MANDATE_EXECUTION`.
-  - Nếu `service_model == "ADVISE"`: hiển thị Memo, lệnh, báo cáo rủi ro và chờ người dùng chọn `[A]` Approve, `[C]` Challenge (nhập lập luận để `PortfolioManagerAgent` tính lại), `[M]` Modify (chỉnh sửa có kiểm duyệt lại rủi ro), hoặc `[R]` Reject (giữ 100% tiền mặt).
-- **PortfolioLedger:**
-  - Theo dõi `self.cash`, `self.positions`, `self.trade_history` (lưu `data/trade_history.json`), và `self.snapshots` (lưu `data/portfolio_ledger.parquet` + `logs/portfolio_ledger_audit.jsonl`).
-  - Hỗ trợ tính giá trị thị trường hiện tại `mark_to_market()`, ghi nhận snapshot cuối ngày `record_daily_snapshot()`, và thực thi tái cân bằng `execute_rebalancing()`.
+Hệ thống Đa tác tử **No Fog Finance** của Đội 29 được thiết kế theo **Kiến trúc Tách bạch Định lượng – Định tính HITL** chuẩn tổ chức, điều phối qua **LangGraph** (`src/orchestration/graph.py`) với nhật ký kiểm toán bất biến (`logs/qdc_audit_trail.jsonl`) cùng giao diện Web Cockpit (`src/api/server.py`, `app.py`).
 
----
+Bốn nguyên tắc kiến trúc cốt lõi:
+1. **Tách biệt tuyệt đối Tối ưu hóa Định lượng và Định tính HITL:** Toàn bộ báo cáo PDF của Fed/ECB và luồng tin tức phi cấu trúc được cô lập trong `news_event.py` (`optimizer_weight = 0.0`), chỉ phục vụ **Human-in-the-Loop (HITL)**. Bộ tối ưu hóa danh mục chỉ tiếp nhận **100% dữ liệu cứng có cấu trúc theo thời điểm thực** (`60% Technical RF + 40% Quantitative Macro Indicator`).
+2. **Chống Look-Ahead Bias tuyệt đối trên mọi tầng:** Mọi chuỗi giá, ma trận biến động/tương quan 60 phiên, Historical VaR/CVaR, dữ liệu lãi suất/tín dụng ECB/FRED/ALFRED vintage, OIS MMSR của ECB (trễ công bố `+21` ngày lịch) và mô hình Random Forest Walk-Forward (huấn luyện trên `<= T-6`) đều tuân thủ nghiêm ngặt mốc đóng cửa `T-1`.
+3. **Vòng lặp Phản biện Rủi ro Khép kín (Adversarial Critique Loop):** LangGraph vận hành chu trình phản biện có chặn trên (`portfolio_manager_node <-> risk_audit_node`, tối đa `3` vòng) để các đề xuất bị từ chối nhận phản hồi vi phạm chi tiết và tự hiệu chỉnh trước khi trình người ra quyết định.
+4. **Xây dựng Danh mục Chuẩn Tổ chức (Phương án A):** Kết hợp **Inverse-Volatility Conviction Sizing (Risk Parity)**, **Chuyển tiếp Sigmoid mượt theo VIX/HY OAS**, **Chặn tương quan cặp 60 phiên (`<= 0.75`)**, **Ngưỡng đảo mã chống whipsaw (`0.10`)** và **Rào chắn cứng 1-Day 95% Historical VaR**.
 
-## 3. Báo cáo Kiểm toán: Toàn bộ Lỗi & Thiếu sót Hệ thống
+```mermaid
+flowchart TD
+    D["1. Đường ống Dữ liệu &amp; Mô phỏng<br/>50 ETF EUR (etf_prices_eur.parquet)<br/>Mốc nhân quả nghiêm ngặt: Đóng cửa Day T-1"]
 
-Qua rà soát trực tiếp toàn bộ mã nguồn và đối chiếu với quy chế chính thức (`CommonQuestions_QDC_Fall2026.pdf`, `20261027 QTEM Data Challenge - Belfius session.pdf`), hệ thống hiện có **11 nhóm lỗi & thiếu sót quan trọng** được phân tầng ưu tiên dưới đây.
+    D --> T["2. Technical Analysis Agent<br/>Walk-Forward Random Forest (20 đặc trưng)<br/>Huấn luyện chống nhìn trước &lt;= T-6"]
+    D --> MI["3. Quantitative Macro Indicator Agent<br/>ECB EST/YC + FRED/ALFRED + MMSR OIS (+21d)<br/>Xác suất Stress Sigmoid (VIX/EMA3 + HY OAS)<br/>10 Độ nghiêng Ngành Mượt"]
+    D --> NE["4. Qualitative Policy &amp; News Agent<br/>Lưu trữ PDF chính thức Fed/ECB tại máy<br/>Redline Diff 4 trục + Cảnh báo Phân kỳ<br/>optimizer_weight = 0.0 (CHỈ HITL)"]
 
----
+    T -->|"Điểm Kỹ thuật [-1, +1]<br/>Trọng số: 60%"| PM["5. Portfolio Manager Agent<br/>Phối trộn Conviction 60/40<br/>Chặn Tương quan &lt;= 0.75 + Inv-Vol Risk Parity<br/>Ngưỡng đảo mã = 0.10 + Tối đa 5 lệnh/phiên"]
+    MI -->|"10 Macro Tilts mượt<br/>Trọng số: 40%"| PM
 
-### 3.1. Nhóm P0 — KHẨN CẤP (Ảnh hưởng trực tiếp phiên giao dịch 07/12)
+    PM -->|"Đề xuất Lệnh &amp; Tỷ trọng"| RA["6. Risk Audit Node (RiskManager)<br/>Trần MiFID II + Water-Filling<br/>Rào chắn Cứng VaR 95% (Phương án A)<br/>Cảnh báo mềm Vol / Tương quan / Cổ tức"]
 
-#### Lỗi #1: Sai Sàn Giao Dịch, Lỗi Quy Đổi Tiền Tệ GBX (Lệch giá ~100 lần!) và Sai Mã ETF/ISIN
-- **Vị trí:** `src/pipeline/etf_universe.py` (dòng 18–82), `src/pipeline/data_loader.py` (dòng 29–39).
-- **Quy chế chính thức QDC (FAQ Q2 & Q10):**
-  - **47/50 ETF** khớp lệnh theo giá đóng cửa trên sàn **Xetra (Deutsche Börse, `.DE`) bằng EUR**.
-  - Ngoại lệ duy nhất: `BEL 20` trên **Euronext Brussels (`.BR`)**; `COPPER LVG` và `PALLADIUM LVG` trên **Euronext Milan (`.MI`)**.
-  - **Tất cả 50 mã đều niêm yết bằng EUR — không áp dụng bất kỳ tỷ giá quy đổi FX nào.**
-- **Lỗi nghiêm trọng phát hiện trong code & dữ liệu `etf_prices_eur.parquet`:**
-  1. **4 ETF bị lệch giá ~100 lần và sai ngoại tệ (GBX xu Anh bị chia nhầm cho tỷ giá EUR/USD):** Trên sàn London (`.L`), các mã này niêm yết bằng **GBX (pence = 1/100 GBP)**, nhưng `etf_universe.py` gắn `currency="USD"` và `data_loader.py` chia cho `EURUSD=X`:
-     | # | Ticker | Mã Yahoo đang dùng | Giá trong parquet (EUR) | Giá thực tế ước tính | Hậu quả nếu đặt lệnh theo số cổ phiếu |
-     | :---: | :--- | :---: | :---: | :---: | :--- |
-     | 33 | `GOLD` | `SGLN.L` | **€4,808.43** | ~€48 | Đặt mua €1,800 $\rightarrow$ ra `0.37` cp thay vì `37` cp (**hụt 100 lần!**) |
-     | 13 | `CYBERSEC` | `ISPY.L` | **€3,228.37** | ~€32 | Hụt số cổ phiếu **100 lần!** |
-     | 27 | `OIL & GAS E&P` | `SPOG.L` | **€2,287.21** | ~€23 | Hụt số cổ phiếu **100 lần!** (Đã thấy rõ ở `trade_history.json` dòng 16!) |
-     | 29 | `CLEAN ENERGY` | `INRG.L` | **€568.37** | ~€6 | Hụt số cổ phiếu **100 lần!** |
-  2. **Sai hoàn toàn sản phẩm ETF / Sai ISIN so với danh sách Belfius:**
-     - **#29 `CLEAN ENERGY`:** Danh sách chính thức là **`IE00BK5BCH80` — L&G Clean Energy UCITS ETF (Xetra)**. Code gõ nhầm ISIN thành `IE00BKSBCH80` (chữ `S` thay số `5`) và trỏ nhầm sang `INRG.L` (**iShares Global Clean Energy** — sai hẳn tổ chức phát hành và rổ cổ phiếu!).
-     - **#37 `US TREASURY 20Y`:** Danh sách chính thức là **`LU1407890620` — Amundi US Treasury Bond Long Dated (Xetra)**. Code trỏ nhầm sang `DTLA.L` (**iShares $ Treasury Bond 20+yr** — sai hẳn ETF!).
-     - **#17 `QUANTUM`:** Danh sách chính thức là **VanEck Quantum Computing (`IE0007Y8Y157`, Xetra)**, nhưng code đặt tên nhầm thành "Defiance Quantum Computing" và lấy mã `QNTM.L`.
-  3. **21/50 ETF đang lấy giá từ sai sàn** (`.L` London, `.PA` Paris, `.AS` Amsterdam, `.SW` Thụy Sĩ thay vì `.DE` Xetra và `.MI` Milan cho `COPPER LVG`, `PALLADIUM LVG`), làm sai lệch giá khớp T-1 và sai ngày nghỉ lễ giữa các sàn.
-- **Cách sửa:** Ánh xạ lại toàn bộ 50 `yf_symbol` sang đúng mã Xetra (`.DE`), Brussels (`.BR`), Milan (`.MI`) khớp 100% với 50 ISIN chính thức, đổi tất cả `currency` sang `"EUR"`, bỏ phép chia `EURUSD=X`, và tải lại toàn bộ dữ liệu giá.
+    RA -->|"TỪ CHỐI (vòng &lt; 3)<br/>risk_critique_feedback"| PM
+    RA -->|"PHÊ DUYỆT (hoặc hết vòng)"| HITL["7. Human-in-the-Loop &amp; Sổ cái<br/>MANDATE vs. ADVISE (Advisory Copilot)<br/>Thực thi Lệnh QDC Belfius &amp; Audit Trail"]
 
----
-
-#### Lỗi #2: Lỗi "Silent Liquidation", Lệnh SELL bị Nuốt Mất & Vi phạm Luật 5 Lệnh/Ngày
-- **Vị trí:** `src/agents/portfolio.py` (dòng 183, 356–365) & `src/pipeline/portfolio_ledger.py` (dòng 224–300).
-- **Quy chế chính thức QDC (FAQ Q5, Q7, Q9):**
-  - Tối đa **5 lệnh/ngày** tính gộp **cả BUY và SELL** ($\text{Count}(\text{BUY}) + \text{Count}(\text{SELL}) \le 5$).
-  - Tiền mặt không được âm; tiền bán trong ngày có thể dùng để mua trong ngày; lệnh vượt quá tiền mặt sẽ bị tự động cắt giảm từ lệnh mua cuối danh sách.
-- **3 lỗi chồng chéo trong code:**
-  1. **Portfolio Agent bỏ quên danh mục đang nắm giữ:** `construct_portfolio()` nhận `current_holdings` nhưng không hề sử dụng; luôn xuất ra 5 lệnh `action="BUY"`. Nếu đang giữ 5 ETF từ phiên 07/12 mà đến phiên 10/12 muốn đổi sang 5 ETF mới, nộp 5 lệnh BUY sẽ bị hủy sạch vì tiền mặt $\approx 0$, còn nộp 5 SELL + 5 BUY = 10 lệnh thì vi phạm luật!
-  2. **Silent Liquidation trong `portfolio_ledger.py` (dòng 226–231):** Tự động `.pop()` xóa sạch các ETF cũ không có trong danh sách mua mới và cộng tiền vào `self.cash` mà **không hề ghi nhận lệnh SELL** vào `trade_history.json` (hiện có **0 lệnh SELL** trong toàn bộ lịch sử!).
-  3. **Bug nuốt lệnh SELL tường minh (`portfolio_ledger.py` dòng 227 vs 234–245):**
-     ```python
-     # Dòng 227: Xóa trước vị thế nếu nó nằm trong sell_orders!
-     if tkr not in target_buy_tickers or any(o["ticker"] == tkr for o in sell_orders):
-         ...
-         self.positions.pop(tkr, None)
-     # Dòng 239-241: Ngay sau đó vòng lặp SELL tìm vị thế vừa bị xóa -> không thấy -> bỏ qua!
-     current_pos = self.positions.get(tkr)
-     if not current_pos or current_pos.shares <= 1e-4:
-         continue
-     ```
-     Hậu quả: Dù người dùng ở Mode Advise chọn lệnh `SELL` tường minh, lệnh đó vẫn **không bao giờ được ghi vào `trade_history`**!
-  4. **Công thức tính `self.cash` sai ở dòng 300:** `self.cash = max(0.0, prev_nav - total_allocated)` giả định toàn bộ tài sản cũ đều bị bán hết, thay vì trừ tiền mua vào `self.cash` khả dụng sau khi thực hiện các lệnh SELL thực tế.
-- **Cách sửa:** Xây dựng **Portfolio Transition / Net Rebalancing Engine**: so sánh `target_weights` với `current_holdings`, tính $\Delta w_i$, chọn tối đa 5 lệnh (ưu tiên SELL các vị thế suy yếu trước để giải phóng tiền mặt, sau đó BUY các vị thế mới tốt nhất trong phạm vi $\text{SELL} + \text{BUY} \le 5$, giữ nguyên `HOLD` các mã còn tốt không tốn slot lệnh). Sửa triệt để `execute_rebalancing()` để chỉ thanh lý những mã có lệnh SELL tường minh và kiểm soát $\text{Cash} \ge 0$.
-
----
-
-#### Lỗi #3: Dữ liệu Giá Lỗi Thời (Chậm 2 Tuần) & Rủi Ro `auto_adjust=False`
-- **Vị trí:** `data/etf_prices_eur.parquet`, `src/pipeline/data_loader.py` (dòng 17).
-- **Vấn đề:**
-  - Hôm nay là **04/12/2026**, nhưng `etf_prices_eur.parquet` chỉ có dữ liệu đến **20/11/2026** (thiếu 10 phiên giao dịch gần nhất). Để ra quyết định cho phiên **Thứ Hai 07/12/2026**, hệ thống bắt buộc phải có giá đóng cửa của **Thứ Sáu 04/12/2026**.
-  - `data_loader.py` dùng `auto_adjust=False`: dễ tái diễn lỗi chia tách chứng chỉ quỹ như sự cố `EURO BANKS` bị `-98.9%` trước đây. Lưu ý: để **khớp lệnh live** ta cần giá đóng cửa thực tế (`Close`), nhưng để **tính return/feature cho ML** ta cần giá đã điều chỉnh chia tách (`Adj Close` hoặc xử lý split sạch sẽ).
-  - Server FastAPI chưa có cơ chế tự làm mới (`POST /api/data/refresh`) để kéo giá mới nhất trước mỗi phiên giao dịch tháng 12.
-
----
-
-### 3.2. Nhóm P1 — NGHIÊM TRỌNG (Lookahead Bias & Lỗi logic toán học)
-
-#### Lỗi #4: Lookahead Bias (Rò rỉ Dữ liệu Tương lai) tại 4 Điểm Khác Nhau
-Dù tài liệu tuyên bố "Strictly Zero-Lookahead", kiểm toán mã nguồn cho thấy **4 nguồn rò rỉ dữ liệu tương lai** khi backtest / mô phỏng:
-1. **Technical Agent (`src/agents/technical.py`, dòng 157–201):** `train_rf_model()` huấn luyện Random Forest trên toàn bộ lịch sử đến `2026-11-20` với nhãn `shift(-5)`. Khi chạy mô phỏng cho các ngày tháng 10–11, mô hình đã biết trước giá tương lai. *(Cần áp dụng Expanding Walk-Forward: chỉ train đến $T-6$ để dự đoán ngày $T$).*
-2. **Risk Agent (`src/agents/risk.py`, dòng 89–94 & 268–286):** `self.returns_df` tải toàn bộ `data/etf_returns.parquet` mà **không cắt theo `as_of_date`**. VaR/CVaR của ngày 26/10 đang bị tính bằng lợi nhuận của tháng 11.
-3. **Macro Agent — Fed, ECB & Market Indicators (`src/agents/macro.py`, dòng 164, 251, 646, 889–908):** Cả `fetch_live_fed_communication()`, `fetch_live_ecb_communication()`, và `fetch_market_macro_indicators()` (VIX, US10Y, DXY, BRENT...) đều kéo số liệu **LIVE hôm nay**, hoàn toàn bỏ qua `reference_date`.
-4. **Macro Agent — Disk Cache không kiểm tra ngày (`src/agents/macro.py`, dòng 413–425):** Khi đọc `data/news_headlines_cache.json`, code chỉ kiểm tra tuổi file `< 1800s` (30 phút) rồi trả về ngay mà **không kiểm tra xem ngày lưu trong cache có khớp `reference_date` không**! Nếu chạy live trước rồi chuyển sang backtest quá khứ trong vòng 30 phút, tin tức của ngày hôm nay sẽ rò rỉ vào quá khứ.
-
----
-
-#### Lỗi #5: Các Lỗi Logic Toán Học & Chi Tiết Trong Risk, Portfolio, Technical và Copilot
-
-| # | Tệp & Dòng | Lỗi cụ thể | Tác động |
-| :-: | :--- | :--- | :--- |
-| **5a** | `src/agents/risk.py`<br>L231–266 | `auto_rebalance_to_limits()` **không hề cắt giới hạn Theme Cap (`max_theme_weight`)** dù docstring tuyên bố có làm. | Nếu 3 ETF cùng nhóm vượt 35% (ví dụ 45%), sau khi tự điều chỉnh vẫn bị `REJECTED` nhưng Portfolio Agent vẫn xuất lệnh vi phạm! |
-| **5b** | `src/agents/risk.py`<br>L277–284 | `sub_ret.dot(w_vec)` không xử lý `NaN` của các ETF mới thành lập (`GOLD MINERS` 24 phiên, `QUANTUM` 391 phiên, `BITCOIN` 431 phiên). | Nếu danh mục chứa các mã này, `port_daily_ret` có nhiều `NaN` $\rightarrow$ `np.percentile(..., 5)` trả về **`NaN`**, làm hỏng chỉ số VaR/CVaR và gây lỗi JSON API! |
-| **5c** | `portfolio.py` L219 vs `risk.py` L40 vs `server.py` L387 | **Xung đột thông số Cash Buffer:** `MODERATE + RISK_ON` trong `portfolio.py` đặt `base_cash = 0.08` (8%), trong khi `risk.py` yêu cầu `min_cash_buffer = 0.10` (10%); còn `server.py` (Advise) lại hardcode `0.12` (Moderate) và `0.08` (Aggressive). | Portfolio Agent tự kích hoạt vi phạm rủi ro ở trạng thái RISK_ON; chế độ Advise và Mandate áp dụng chuẩn tiền mặt khác nhau. |
-| **5d** | `advisory_copilot.py` L61 & `portfolio.py` L403 | Gọi `macro_briefing.theme_macro_tilts.get(theme, 0.0)` **trực tiếp mà không qua `THEME_NORM_MAP`**. | Vì `ETF_UNIVERSE` có 20 tên theme (vd `"Equity / Tech"`, `"Financials"`) còn `theme_macro_tilts` chỉ có 7 key (vd `"Technology"`), nên **`macro_tilt` trong Mode Advise và bảng Runner-up gần như LUÔN BẰNG `0.0`**! |
-| **5e** | `portfolio.py`<br>L122–143 | **Ánh xạ sai bản chất trong `THEME_NORM_MAP`:**<br>• `"global equity (benchmark)"` $\rightarrow$ `"European Equities"` (MSCI World có ~70% cổ phiếu Mỹ!).<br>• `"leveraged & inverse"` $\rightarrow$ `"Technology"` (áp dụng tilt của Tech cho cả `COPPER LVG`, `PALLADIUM LVG`, `STOXX SHORT`, `S&P 500 SHORT`!). | `STOXX SHORT` (-2x châu Âu) và `S&P 500 SHORT` (-1x Mỹ) nhận sai hoàn toàn hướng vĩ mô (đáng lẽ ETF bán khống phải **đảo dấu** tilt của tài sản cơ sở!). |
-| **5f** | `portfolio.py`<br>L63–72 | `parse_user_arguments()` chỉ kiểm tra có chứa chữ `"tech"`, `"crypto"`, `"leverage"` hay không rồi **tự động LOẠI TRỪ (exclude)**, không kiểm tra từ phủ định (`no`, `avoid`, `exclude`). | Nếu người dùng gõ *"I want more tech and crypto"*, hệ thống sẽ hiểu ngược thành **cấm toàn bộ Tech và Crypto**! |
-| **5g** | `human_loop.py`<br>L104 & L281 | Truyền `"weight": o["target_weight_pct"]` (dạng phần trăm `18.0`) thay vì thập phân `0.18` vào `execute_rebalancing()`, nơi `portfolio_ledger.py` L270 nhân `target_weight * prev_nav`. | Nếu `amount` bị thiếu hoặc bằng 0, giá trị đặt mua sẽ bị nhân lên **1800% NAV**! |
-| **5h** | `technical.py`<br>L254 & L435 | `retrain_if_new_data(prices_df)` không truyền `prices_df` vào `train_rf_model()` (đọc lại file mặc định) và không xóa `_TECH_SIGNALS_CACHE` sau khi retrain. | Model mới train xong nhưng hệ thống vẫn có thể trả ra tín hiệu cũ nằm trong cache RAM. |
-| **5i** | `portfolio.py`<br>L239 | Biến `defensive_themes` khai báo sai tên theme so với `ETF_UNIVERSE` và không bao giờ được sử dụng (dead code). | Trong hồ sơ `CONSERVATIVE`, hệ thống không thực sự ưu tiên nhóm phòng thủ ở 4 vị trí đầu mà chỉ loại trừ crypto/đòn bẩy. |
-
----
-
-### 3.3. Nhóm P2 — KIẾN TRÚC & BẢN CHẤT AGENTIC AI
-
-#### Lỗi #6: Đứt gãy Kiến trúc (Dual Architecture) — FastAPI Bỏ Qua Hoàn Toàn LangGraph
-- **Vị trí:** `src/api/server.py` vs `src/orchestration/graph.py`.
-- **Vấn đề:**
-  - `graph.py` xây dựng LangGraph `StateGraph` gồm 6 node và gọi `log_event()` ghi toàn bộ quyết định vào `logs/qdc_audit_trail.jsonl`.
-  - Tuy nhiên, Web Cockpit (`server.py`, endpoint `/api/rebalance` và `/api/execute`) **không gọi LangGraph và không gọi `log_event()`**. Toàn bộ lịch sử tương tác trên giao diện web không được lưu vào audit trail để làm minh chứng cho AI Appendix.
-  - Ngoài ra, trong `graph.py` (dòng 94 & 171), `macro_node` chỉ lưu chuỗi text `executive_summary` vào state, buộc `portfolio_manager_node` phải gọi lại `evaluate_macro_agent()` lần thứ 2 (dư thừa).
-
-#### Lỗi #7: Bản chất "Agentic AI" Còn Mỏng, Model LLM Cũ & Nội Dung Hardcode
-- **Model LLM lỗi thời (`macro.py` L771, `headline_llm.py` L79):** Hardcode mặc định `gemini-1.5-flash` (đã deprecated trên Gemini API, dễ gây lỗi 404 khiến hệ thống âm thầm rơi xuống Fallback từ điển mà người dùng không hay biết). Nên chuyển mặc định sang `gemini-2.5-flash` (hoặc cấu hình động qua `.env`) và ghi rõ trạng thái `LLM_ACTIVE` vs `FALLBACK` lên giao diện.
-- **Chế độ `STAGFLATION` không bao giờ xảy ra (`macro.py` L915–934):** Dù `portfolio.py` và `server.py` đều có nhánh xử lý `STAGFLATION`, hàm `evaluate_macro_agent()` chỉ có 3 nhánh `RISK_OFF`, `RISK_ON`, `NEUTRAL`.
-- **Nội dung Vĩ mô bị Hardcode cứng (`server.py` L650–655):** 4 đoạn phân tích `central_bank_sectors` ("Interest Rates & Inflation", "Corporate Growth & Credit", "Energy & Green Transition", "Trade, FX & Global Spreads") là chuỗi tĩnh cố định, không thay đổi theo thời gian hay diễn biến thị trường.
-- **Template tĩnh thay cho suy luận LLM:** `executive_memo` (`portfolio.py`), `natural_summary` (`server.py`), và `executive_mini_thesis` (`advisory_copilot.py`) đều là chuỗi `f-string` cố định; chưa có vòng phản biện thực sự giữa các Agent (ví dụ Risk Agent phản biện bằng ngôn ngữ tự nhiên để Portfolio Agent điều chỉnh có lý do) và chưa log `prompt`/`response`/`token_usage` phục vụ AI Appendix của QDC.
-
-#### Lỗi #8: Các Lỗi Kỹ Thuật Ở Server & Simulation Engine
-- **Cache key thiếu tham số (`server.py` L339):** `cache_key` chỉ gồm `t_date`, `as_of_date`, `risk_profile`, `mode`, và `len(_ledger.positions)`. Thiếu `user_arguments` (nhập yêu cầu khác vẫn trả kết quả cũ trong 10 phút!) và thiếu danh sách mã đang giữ (đổi từ 5 mã A sang 5 mã B thì `len` vẫn là 5).
-- **Lệch đơn vị phần trăm (`server.py` L633–634 & L736):** `leveraged_weight_pct` nhân `* 100` (ra `5.0`), trong khi `cash_buffer_pct` không nhân `* 100` (ra `0.10` thay vì `10.0`).
-- **Tự thêm ngày Thứ Bảy / Chủ Nhật (`simulation_engine.py` L78–86):** Vòng lặp `cur_date += timedelta(days=1)` đẩy cả cuối tuần vào `available_trading_dates`.
-- **Rủi ro tụt NAV về chỉ còn tiền mặt (`simulation_engine.py` L243–244):** `if df.empty or self.as_of_market_date not in df.index: return self.ledger.cash` — nếu `as_of_market_date` không khớp chính xác index của `df`, hàm trả về chỉ `self.ledger.cash` (bỏ quên toàn bộ giá trị ETF đang nắm giữ!).
-
----
-
-### 3.4. Nhóm P3 — THIẾU SÓT CHIẾN LƯỢC THI ĐẤU QDC
-
-#### Thiếu sót #9: Cash Drag (Lãng phí Lãi suất 0% trên Tiền mặt Nhàn rỗi)
-- **Quy chế QDC (FAQ Q6):** Tiền mặt nhàn rỗi hưởng **0% lãi suất**; để hưởng lãi suất tiền gửi qua đêm (€STR), đội thi có thể phân bổ vào `OVERNIGHT CASH` (`LU1190417599`, `XEON.DE`).
-- **Thực trạng:** Risk Manager và Portfolio Manager đang bắt giữ **5%–20% tiền mặt chết** (€500–€2,000), chịu thiệt hại cơ hội so với các đội tận dụng `OVERNIGHT CASH`. Cần tùy chọn tự động quét phần đệm tiền mặt dư (khi còn dư slot trong 5 lệnh) vào `OVERNIGHT CASH`.
-
-#### Thiếu sót #10: Bẫy Ngày Chốt Cổ Tức (Ex-Dividend Trap)
-- **Quy chế QDC (FAQ Q11):** **Cổ tức KHÔNG được cộng vào tiền mặt**, danh mục chỉ định giá theo giá đóng cửa. Do đó, nếu nắm giữ một ETF phân phối cổ tức (**Distributing — `Dist`**) đúng ngày giao dịch không hưởng quyền trong giai đoạn **07–21/12**, giá ETF sẽ rớt đúng bằng tỷ suất cổ tức và đội thi mất trắng khoản tiền đó!
-- **Các ETF dạng `Dist` trong vũ trụ 50 ETF cần gắn cờ cảnh báo:**
-  - `BEL 20` (`FR0000021842`), `NASDAQ INCOME` (`IE000U9J8HX9`), `CHINA LC` (`IE00B02KXK85`), `BRAZIL` (`IE00B0M63516`), `HIGHY BOND` (`LU1109942653`), `US TREASURY 20Y` (`LU1407890620`), `EUR GOVT BOND` (`IE00B4WXJJ64`), và `DIVIDEND LEADERS` (`NL0011683594`).
-- **Cần bổ sung:** Thêm trường `distribution_policy` (`ACC` / `DIST`) vào `ETFMeta` và cảnh báo tự động trong Risk Agent cho lịch chia cổ tức tháng 12 (nhiều quỹ UCITS chia cổ tức quý 4 vào giữa tháng 12!).
-
-#### Thiếu sót #11: Thiếu Công cụ Xuất Lệnh Chuẩn Form Belfius & Trình Xuất AI-Use Appendix
-- Để giảm sai sót thủ công trước hạn nộp (dự kiến trước 14:00 CET các ngày **07, 10, 14, 17, 21/12**), cần bổ sung:
-  1. **Belfius Order Ticket Exporter:** Xuất bảng kiểm tra chính xác: `Action (BUY/SELL)`, `Ticker`, `ISIN`, `Exchange`, `T-1 Close Price (EUR)`, `Amount (EUR)`, `Fractional Units`, `Post-trade Cash >= 0`, `Total Orders <= 5`.
-  2. **AI-Use Appendix Logger:** Tự động lưu cặp `(AI Proposal, LLM Prompt/Response, Human Decision, Override Reason)` của từng phiên vào file markdown/JSON để đính kèm Báo cáo Cuối kỳ (hạn **17/01/2027**).
-
----
-
-## 4. Lộ trình Khắc phục Ưu tiên trước Giao dịch Live
-
+    NE -->|"Tóm tắt PDF gốc &amp;<br/>Cờ Phân kỳ / Sự kiện Nhị phân"| HITL
+    T --> AC["Advisory Copilot<br/>Chuỗi Gemini 2.5 Flash + Fallback Tất định"]
+    MI --> AC
+    NE --> AC
+    AC --> HITL
 ```
- [04/12 - 06/12: TRƯỚC PHIÊN LIVE ĐẦU TIÊN 07/12]  ──►  Giai đoạn 1 (P0): Sửa sống còn
-   [ ] 1. Chuẩn hóa 50 yf_symbol sang đúng Xetra (.DE) / Brussels (.BR) / Milan (.MI) (tất cả EUR),
-          sửa nhầm ISIN/ETF của CLEAN ENERGY, US TREASURY 20Y, QUANTUM.
-   [ ] 2. Tải lại dữ liệu giá mới nhất đến hết phiên Thứ Sáu 04/12/2026 & kiểm tra không còn giá lỗi GBX.
-   [ ] 3. Xây dựng Net Rebalancing Engine (BUY + SELL <= 5, không Silent Liquidation, sửa bug nuốt SELL).
-   [ ] 4. Gắn cờ ETF Distributing (Ex-Dividend Guard) & kiểm tra lịch chia cổ tức 07-21/12.
 
- [08/12 - 20/12: TRONG KỲ THI ĐẤU & TỐI ƯU HÓA]     ──►  Giai đoạn 2 (P1): Chuẩn hóa định lượng
-   [ ] 5. Loại bỏ 4 nguồn Lookahead Bias (Walk-forward RF đến T-6, Risk cắt theo as_of_date,
-          Macro disk cache theo reference_date).
-   [ ] 6. Sửa bug toán học: Theme Cap trong auto_rebalance, xử lý NaN trong VaR, đồng bộ min_cash_buffer,
-          đưa THEME_NORM_MAP vào Advisory Copilot & sửa ánh xạ WORLD / Leveraged & Inverse.
-   [ ] 7. Sửa parse_user_arguments() (phân biệt thích vs cấm) và đơn vị cash_buffer_pct / weight.
+---
 
- [22/12 - 15/01: HOÀN THIỆN BÁO CÁO CUỐI KỲ 17/01]  ──►  Giai đoạn 3 (P2 & P3): Chuẩn QuantumBlack
-   [ ] 8. Đấu nối FastAPI trực tiếp vào LangGraph StateGraph & ghi đầy đủ qdc_audit_trail.jsonl.
-   [ ] 9. Nâng cấp LLM lên gemini-2.5-flash cho Macro/Portfolio Memo/Copilot + lưu log cho AI Appendix.
-   [ ] 10. Bổ sung Overnight Cash Sweep & Belfius Order Form Exporter.
-```
+## 2. Danh mục Module & Hợp đồng Dữ liệu
+
+| Tầng / Tác tử | Tệp nguồn chính | Vai trò cốt lõi | Hợp đồng Đầu ra / Artifact |
+| :--- | :--- | :--- | :--- |
+| **Data & Universe** | `src/pipeline/etf_universe.py`<br>`src/pipeline/data_loader.py`<br>`src/pipeline/ex_dividend.py` | Metadata 50 ETF EUR (ISIN, theme, đòn bẩy, ACC/DIST), tải giá/lợi suất quy đổi EUR từ Yahoo Finance, giám sát ngày chốt cổ tức (QDC FAQ Q11). | `data/etf_prices_eur.parquet`<br>`data/etf_returns.parquet` |
+| **Technical Agent** | `src/agents/technical.py` | 20 đặc trưng kỹ thuật nhân quả, mô hình `RandomForestClassifier` gộp dự đoán xác suất vượt trội `WORLD` sau 5 phiên, Fast Reversal Guard. | `TechnicalSignal` (`composite_score` $\in [-1, 1]$, `rf_probability`) |
+| **Quantitative Macro Agent** | `src/agents/macro_indicator.py` | 100% dữ liệu cứng từ ECB SDMX (`EST`, `YC`, `MMSR` +21 ngày), FRED/ALFRED point-in-time, chỉ báo thị trường `yfinance`, xác suất stress Sigmoid, 10 asset-class tilts. | `MacroIndicatorBriefing` (`recommended_macro_weight = 0.40`, `stress_probability`, `theme_macro_tilts`) |
+| **Qualitative News & Policy Agent** | `src/agents/news_event.py`<br>`src/agents/macro.py` (facade) | Tải & lưu bản PDF chính thức mới nhất của Fed & ECB về máy (`data/central_bank_reports/`), trích nguyên văn *Executive Summary / Overview* làm fallback offline, Redline Diff 4 trục, cờ Phân kỳ Chính sách – Thị trường & Sự kiện Nhị phân. | `QualitativePolicyNewsBriefing` (`optimizer_weight = 0.0`, chỉ phục vụ HITL) |
+| **Portfolio Manager** | `src/agents/portfolio.py` | Phối trộn 60/40 (`resolve_macro_tilt` đảo dấu cho ETF Inverse/Short), lọc tương quan cặp 60 phiên (`<= 0.75`), định cỡ Inverse-Volatility Risk Parity, động cơ chuyển đổi ròng Case A/B (`<= 5` lệnh, Swap Hurdle `0.10`, `[THEME CAP TRIM]`, `[VAR-THROTTLED BUY]`, `[VAR DE-RISK TRIM]`). | `PortfolioProposal` (thứ tự SELL trước BUY sau $\le 5$ lệnh, Executive Memo) |
+| **Risk Manager** | `src/agents/risk.py` | 3 hồ sơ MiFID II (`CONSERVATIVE`, `MODERATE`, `AGGRESSIVE`), kiểm soát trần đơn mã/ngành/đòn bẩy/tiền mặt/số lệnh, **Rào chắn cứng `max_var_target` (Phương án A)**, water-filling + co tỷ trọng theo VaR, hàm tính biến động & tương quan 60 phiên, `validate_user_override()`. | `RiskEvaluation` (`is_approved`, `violations`, `warnings`, `var_95_daily_pct`, `adjusted_weights`) |
+| **LangGraph & LLM Router** | `src/orchestration/graph.py`<br>`src/orchestration/state.py`<br>`src/orchestration/logger.py`<br>`src/pipeline/llm_router.py` | Đồ thị có trạng thái với vòng lặp phản biện `portfolio_manager_node <-> risk_audit_node` (tối đa 3 vòng), đường dẫn neo `PROJECT_ROOT`, chuỗi dự phòng Gemini 2.5/2.0 Flash (`gemini-2.5-flash` mặc định). | `AgentState`, `logs/qdc_audit_trail.jsonl` |
+| **Advisory Copilot & HITL** | `src/agents/advisory_copilot.py`<br>`src/agents/human_loop.py`<br>`src/pipeline/portfolio_ledger.py` | Sinh luận điểm ngắn 3 câu cho chế độ `ADVISE`, phê duyệt/chỉnh sửa thủ công có kiểm duyệt rủi ro, hạch toán sổ cái mark-to-market. | `LedgerSnapshot`, `trade_history.json` |
+| **Kiểm thử Tự động** | `tests/test_mas_validation.py` | Bộ kiểm thử hợp đồng & hồi quy Layer-1 (chạy được cả bằng `pytest` lẫn `python3` độc lập). | **17/17 bài kiểm thử PASS** |
+
+---
+
+## 3. Cơ chế Hoạt động Chi tiết của Từng Agent
+
+### 3.1. Đường ống Dữ liệu & Neo Thời gian Nhân quả
+- **Vũ trụ đầu tư:** 50 ETF niêm yết bằng EUR (`src/pipeline/etf_universe.py`), bao phủ cổ phiếu khu vực/ngành, chủ đề tăng trưởng, trái phiếu chính phủ & lợi suất cao (`US TREASURY 20Y`, `EUR GOVT BOND`, `HIGHY BOND`, `GLOBAL AGG BOND`), thị trường tiền tệ (`OVERNIGHT CASH` / `XEON.DE`), kim loại quý, tài sản số và ETF đòn bẩy/đảo ngược.
+- **Độc lập thư mục làm việc (CWD):** Toàn bộ đường dẫn dữ liệu & log đều neo về `PROJECT_ROOT = Path(__file__).resolve().parents[2]`, loại bỏ hoàn toàn lỗi không tìm thấy parquet khi chạy từ notebook hoặc thư mục bất kỳ.
+- **Mốc cắt nhân quả:** Tại phiên giao dịch $T$, mọi tác tử chỉ được phép đọc dữ liệu thị trường `<= Đóng cửa T-1` (`as_of_date`).
+
+### 3.2. Technical Analysis Agent (Random Forest Alpha)
+- **Trích xuất 20 đặc trưng nhân quả (`src/agents/technical.py`):** Khoảng cách đường trung bình (`dist_sma20`, `dist_sma50`, `ema20_sma50_ratio`), động lượng đa khung & gia tốc (`roc_5d/10d/21d/63d`, `mom_accel_5_21`), chỉ báo dao động (`rsi_14`, `rsi_slope_3d`, `macd_hist_norm`), biến động & Bollinger (`realized_vol_20d/63d`, `boll_bandwidth`, `boll_pct_b`, `boll_pct_b_delta`), sức mạnh tương đối so với `WORLD` (`rel_roc21_vs_world`, `rel_roc63_vs_world`) và metadata (`is_leveraged`, `theme_code`).
+- **Mục tiêu & kỷ luật Walk-Forward:** Dự đoán xác suất vượt trội `WORLD` sau 5 phiên:
+  $$y_{i,t} = \mathbb{1}\left[\left(\frac{P_{i,t+5}}{P_{i,t}} - 1\right) - \left(\frac{P_{\text{WORLD},t+5}}{P_{\text{WORLD},t}} - 1\right) > 0\right]$$
+  Trong backtest, Random Forest (`200` cây, `max_depth=6`, `min_samples_leaf=25`) được huấn luyện lại hoàn toàn trên các quan sát $t \le T-6$ để mọi nhãn 5 ngày kết thúc muộn nhất tại $T-1$ (`Zero_Lookahead_OK = True`).
+- **Quy đổi điểm số:** $\text{composite\_score} = 2 \cdot P(y=1 \mid X_t) - 1 \in [-1, +1]$, kèm bộ lọc đảo chiều nhanh Fast Reversal Guard (`-0.08` nếu `mom_accel_5_21 < -8%`, `+0.05` nếu `> +8%`).
+
+### 3.3. Quantitative Macro Indicator Agent (100% Dữ liệu Cứng, Chuyển tiếp Sigmoid Mượt)
+Tệp nguồn: `src/agents/macro_indicator.py`.
+- **4 tầng dữ liệu cấu trúc:**
+  1. **Lãi suất ngày ECB SDMX:** `EST` (€STR) và `YC` (đường cong lợi suất AAA khu vực Euro 3M/2Y/10Y).
+  2. **Lãi suất & Tín dụng Mỹ FRED / ALFRED:** `DFF`, `DGS2`, `DGS10`, `T10YIE` (kỳ vọng lạm phát 10Y), `DFII10` (lãi suất thực TIPS 10Y), `BAMLH0A0HYM2` (chênh lệch tín dụng HY OAS). Loại bỏ ngày cuối tuần (`dayofweek >= 5`) *trước* `.ffill()` và `.shift(5)/(20)` để đảm bảo tốc độ biến động ngày làm việc chính xác.
+  3. **OIS cấu trúc Eurozone (ECB MMSR):** OIS kỳ hạn 1M/12M/2Y/10Y được dịch tiến `+21` ngày lịch (~15 ngày làm việc TARGET theo độ trễ công bố chính thức).
+  4. **Chỉ báo thị trường:** `VIX`, `Brent`, `DXY`, `EUR/USD`, `Gold` cắt chặt `<= as_of_date`.
+- **Xác suất Stress Sigmoid Liên tục $C^\infty$ (Thay công tắc nhị phân `VIX > 22.0`):**
+  $$\text{VIX}_{\text{eff}} = 0.60 \cdot \text{VIX}_t + 0.40 \cdot \text{EMA}_3(\text{VIX})_t, \qquad \sigma(x; x_0, s) = \frac{1}{1 + e^{-(x - x_0)/s}}$$
+  $$p_{\text{VIX}} = \sigma(\text{VIX}_{\text{eff}}; 22.0, 3.0), \quad p_{\text{credit}} = 1 - \big(1 - \sigma(\text{HY\_OAS}; 4.50, 0.60)\big)\big(1 - \sigma(\Delta_{20d}\text{HY\_OAS}; 50, 20)\big)$$
+  $$p_{\text{stress}} = 1 - (1 - p_{\text{VIX}})(1 - p_{\text{credit}}) \in [0, 1]$$
+  Cả **10 độ nghiêng nhóm tài sản** (`Technology`, `European Equities`, `Emerging Markets`, `Energy & Commodities`, `Precious Metals`, `Govt Bonds (Long Duration)`, `High Yield Credit`, `Money Market (Cash)`, `Defensive Equities`, `Digital Assets`) đều nội suy mượt bằng $(1 - p_{\text{stress}})\,\text{tilt}_{\text{normal}} + p_{\text{stress}}\,\text{tilt}_{\text{stress}}$ (kèm nội suy mượt xác suất đình lạm để luôn phạt trái phiếu dài hạn khi sốc dầu/lạm phát).
+- **Hysteresis cho nhãn Regime:** `RISK_OFF` (khóa đòn bẩy) chỉ kích hoạt khi $p_{\text{stress}} \ge 0.65$, triệt tiêu hiện tượng bật/tắt liên tục quanh ngưỡng `VIX = 22.0`.
+- **Trọng số Production chốt:** **`40%` Macro / `60%` Technical Smooth Tilts** (`recommended_macro_weight = 0.40`, `enable_regime_budgeting = False`), cấu hình đứng #1 trong Walk-Forward Sensitivity Backtest 2024–2026 (`+53.43%` tổng lợi suất, `0.876` Sharpe, `-18.83%` Max DD, `0.904` Calmar).
+
+### 3.4. Qualitative Policy & News Event Agent (Chỉ phục vụ HITL — Trọng số Tối ưu hóa 0%)
+Tệp nguồn: `src/agents/news_event.py`.
+- **Cô lập tuyệt đối:** `optimizer_weight = 0.0` (ép cứng trong schema & kiểm thử), không bao giờ làm nhiễu trọng số của bộ tối ưu hóa.
+- **Lưu trữ PDF chính thức & Fallback nguyên văn:** Tự động tải và lưu các báo cáo PDF mới nhất của Fed (`monetary*.pdf`, `mprfullreport.pdf`) và ECB (`ecb.fsr*.pdf`, `eb*.pdf`) về `data/central_bank_reports/{fed,ecb}/`. Khi không gọi được LLM, trích xuất trực tiếp đoạn *Executive Summary / Overview* nguyên văn từ file PDF lưu cục bộ thay vì dùng văn bản hardcode.
+- **Đầu ra hỗ trợ HITL:** So sánh đổi giọng 4 trục (Redline Diff giữa hai kỳ tuyên bố Fed/ECB liên tiếp), cảnh báo Phân kỳ Chính sách – Thị trường (giọng điệu NHTW đối lập với đường cong 2Y/€STR), và cảnh báo Sự kiện Nhị phân (lịch họp FOMC/ECB, CPI/NFP).
+
+### 3.5. Portfolio Manager Agent (60/40 Smooth Tilts, Định cỡ Nghịch đảo Biến động & Chặn Tương quan)
+Tệp nguồn: `src/agents/portfolio.py`.
+1. **Tổng hợp Độ tin cậy (`60% Tech / 40% Macro`):**
+   $$\text{Conviction}_i = 0.60 \cdot \text{TechScore}_i + 0.40 \cdot \text{resolve\_macro\_tilt}(i)$$
+   Hàm `resolve_macro_tilt()` tách riêng 3 nhánh thu nhập cố định (`Govt Bonds`, `High Yield Credit`, `Money Market`) và tự động **đảo dấu** độ nghiêng vĩ mô cho ETF bán khống (`STOXX SHORT`, `S&P 500 SHORT`).
+2. **Chọn Top 5 có Kiểm soát Tương quan (Chống Đa dạng hóa Giả):**
+   - Tính ma trận tương quan lợi suất 60 phiên gần nhất strictly `<= as_of_date`.
+   - Áp dụng ngưỡng **`MAX_PAIRWISE_CORR = 0.75`** (chỉ nới dự phòng `0.88` khi không đủ 5 mã) cho cả `Case A` (giải ngân mới) lẫn `Case B` (mua bổ sung so với các mã còn nắm giữ thực tế), ngăn việc mua trùng các cặp tương quan cao dưới tên theme khác nhau.
+   - Giới hạn trước `max_lev_slots` và số mã/theme để không lãng phí slot Top 5 vào mã đòn bẩy sẽ bị `RiskManager` cắt về `0%`.
+3. **Định cỡ Nghịch đảo Biến động (Inverse-Volatility Risk Parity) + Water-Filling:**
+   $$\text{Score}_i = \frac{\max(0.05,\; \text{Conviction}_i + \text{shift})}{\max(0.08,\; \sigma_{60d,i})}, \qquad \text{Cap}_i = \min\!\left(c_{\max},\; \max\!\left(0.04,\; c_{\max} \cdot \min\!\left(1,\; \frac{1.50\,\sigma_{\text{target}}}{\sigma_{60d,i}}\right)\right)\right)$$
+   Thuật toán Water-filling phân bổ vốn khả dụng tỷ lệ với $\text{Score}_i$ trong giới hạn $\text{Cap}_i$, vừa triệt tiêu rò rỉ tiền mặt Day-1 với giỏ biến động vừa, vừa giữ cân bằng đóng góp rủi ro khi giỏ có các ETF biến động mạnh.
+4. **Động cơ Chuyển đổi Ròng (`Case B` — Nghiêm ngặt `<= 5` lệnh/phiên, Không thanh lý ngầm):**
+   - **Step B0 / B0b:** Lệnh bán bắt buộc khi thoát theo mandate, vượt trần đơn mã (`> cap + 0.1%`), vượt trần ngành (`[THEME CAP TRIM]`), hoặc vượt trần tổng đòn bẩy (`[LEVERAGE CAP TRIM]`).
+   - **Step B1:** Khôi phục bộ đệm tiền mặt kèm cắt tỉa vi mô (`[CASH BUFFER TRIM]`) nếu tiền mặt trượt dưới `min_cash_buffer`.
+   - **Step B2–B4:** Giải ngân tiền mặt dư và đảo mã tạo alpha với **`SWAP_CONVICTION_HURDLE = 0.10`** (tăng từ `0.03`), luôn xếp toàn bộ lệnh `SELL` trước `BUY` và `Count(SELL) + Count(BUY) <= 5`.
+   - **Step B5 (Rào chắn VaR sau giao dịch):** Tự động thu nhỏ/hủy lệnh `BUY` mới (`[VAR-THROTTLED BUY]`) hoặc tỉa mã đang giữ có đóng góp rủi ro $w_i \cdot \sigma_{60d,i}$ cao nhất (`[VAR DE-RISK TRIM]`) nếu 1D 95% VaR sau giao dịch vượt `max_var_target`.
+
+### 3.6. Risk Manager Agent (Hồ sơ MiFID II & Rào chắn Cứng VaR Phương án A)
+Tệp nguồn: `src/agents/risk.py`.
+
+| Tham số ràng buộc | `CONSERVATIVE` | `MODERATE` (Mặc định) | `AGGRESSIVE` | Chế độ áp đặt |
+| :--- | :---: | :---: | :---: | :---: |
+| Trần đơn mã (`max_single_weight`) | 12.0% | **18.0%** | 20.0% | Vi phạm cứng (Hard) |
+| Trần nhóm ngành (`max_theme_weight`) | 25.0% | **35.0%** | 35.0% | Vi phạm cứng (Hard) |
+| Trần tổng đòn bẩy (`max_leveraged_total`) | 0.0% | **5.0%** | 15.0% | Vi phạm cứng (Hard) |
+| Trần 1 mã đòn bẩy (`max_single_leveraged`) | 0.0% | **5.0%** | 8.0% | Vi phạm cứng (Hard) |
+| Đệm tiền mặt tối thiểu (`min_cash_buffer`) | 20.0% | **10.0%** | 5.0% | Vi phạm cứng (Hard) |
+| Số lệnh tối đa/phiên (`max_daily_orders`) | 5 | **5** | 5 | Vi phạm cứng (Hard) |
+| **Historical VaR 95% 1 ngày (`max_var_target`)** | **1.20%** | **2.00%** | **3.50%** | **Vi phạm cứng (Phương án A)** |
+| Mục tiêu Biến động năm (`max_volatility_target`) | 12.0% | **18.0%** | 28.0% | Cảnh báo mềm (Soft) |
+| Tương quan cặp 60 phiên (`> 0.80`) | Cảnh báo | Cảnh báo | Cảnh báo | Cảnh báo mềm (Lọc cứng `0.75` ở PM) |
+
+- **Tự động chiếu về vùng hợp lệ (`auto_rebalance_to_limits`):** Cắt trần đơn mã/đòn bẩy/ngành → Water-filling tái phân bổ thặng dư → Đảm bảo đệm tiền mặt → **Co tỷ trọng theo VaR** ($k = 0.985 \cdot \text{max\_var\_target} / |\text{VaR}_{95}|$) đưa phần dư về Tiền mặt nếu VaR vượt trần.
+- **Kiểm duyệt chỉnh tay HITL:** `validate_user_override(manual_weights, order_count=..., as_of_date=...)` áp dụng nguyên vẹn bộ luật nhân quả cho thao tác chỉnh tay của người dùng ở chế độ `ADVISE`.
+
+### 3.7. Vòng lặp Phản biện Rủi ro LangGraph & LLM Router
+- **Vòng lặp có chặn trên (`src/orchestration/graph.py`):** Cả `build_advisory_graph()` và `build_qdc_graph()` đều nối `portfolio_manager_node -> risk_audit_node` qua nhánh điều kiện `_route_after_risk_audit`: khi `is_approved == False` và `critique_iteration < 3`, quay lại `portfolio_manager_node` kèm `risk_critique_feedback` và ghi nhận `RISK_CRITIQUE_AUDIT`.
+- **LLM Router (`src/pipeline/llm_router.py`):** Sử dụng chuỗi Gemini production thật `["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash", "gemini-2.0-flash-lite"]` tự động chuyển dự phòng khi gặp lỗi 429/404 và có fallback tất định 100% khi offline.
+
+### 3.8. Advisory Copilot, Quản trị HITL & Sổ cái Danh mục
+- **Chế độ `MANDATE`:** Thực thi tự động trọn quy trình kèm nhật ký kiểm toán đầy đủ.
+- **Chế độ `ADVISE`:** `AdvisoryCopilot` (`src/agents/advisory_copilot.py`) tạo luận điểm ngắn 3 câu kết hợp Technical RF + Quantitative Macro + cờ cảnh báo HITL cho từng mã người dùng chọn; mọi điều chỉnh tỷ trọng thủ công đều đi qua `RiskManager.validate_user_override()`.
+
+---
+
+## 4. Bảng Theo dõi Khắc phục Kiểm toán (Lỗi Kỹ thuật & Lỗ hổng Logic Tài chính)
+
+| Nhóm | Mã | Vấn đề phát hiện trong Kiểm toán | Giải pháp đã triển khai | Kiểm chứng |
+| :--- | :---: | :--- | :--- | :--- |
+| **Kỹ thuật P0** | T1 | Mặc định gọi `gemini-3.5-flash`..`3.8-flash` không tồn tại | Chuyển sang chuỗi `gemini-2.5-flash` → `2.0-flash-lite` trên 4 tệp | `test_llm_router_uses_real_gemini_models` |
+| **Kỹ thuật P0** | T2 | Rò rỉ `45.2%` tiền mặt chết Day-1 (chọn 2 ETF đòn bẩy, thiếu water-filling) | Giới hạn `max_lev_slots` khi chọn + Iterative Water-Filling ở PM & Risk | `test_portfolio_day1_no_cash_leakage_*` |
+| **Kỹ thuật P0** | T3 | `Case B` thiếu lệnh tỉa khi drift vượt trần ngành/đơn mã/tiền mặt | Siết ngưỡng trim (`+0.1%`), thêm Step B0 `[THEME CAP TRIM]`, B0b `[LEVERAGE CAP TRIM]`, B1 `[CASH BUFFER TRIM]` | `test_portfolio_case_b_trims_drifted_theme_cap_*` |
+| **Kỹ thuật P1** | T4 | Đường dẫn tương đối `data/` & `logs/` phụ thuộc CWD | Neo toàn bộ về `PROJECT_ROOT` (`0` đường dẫn tương đối còn sót) | `test_risk_manager_loads_returns_independent_of_cwd` |
+| **Kỹ thuật P1** | T5 | LangGraph chạy 1 chiều tuyến tính, thiếu phản biện Rủi ro | Thêm `risk_audit_node` + vòng lặp có chặn trên (`MAX_RISK_CRITIQUE_ITERS = 3`) | `test_langgraph_adversarial_critique_loop_*` |
+| **Kỹ thuật P1** | T6 | `validate_user_override()` bỏ sót `order_count` & `as_of_date` | Cập nhật chữ ký hàm & truyền đầy đủ xuống `evaluate_portfolio()` | `test_risk_manager_validate_user_override_*` |
+| **Kỹ thuật P1** | T7 | Thiếu bộ kiểm thử hồi quy tự động Layer-1 | Xây dựng `tests/test_mas_validation.py` (**17 test**) | **17/17 PASSED (exit code 0)** |
+| **Tài chính #1** | F1 | Định cỡ mù biến động & `max_var_target` là dead code | **Phương án A:** Inverse-Volatility Conviction Sizing + Hard `max_var_target` Guardrail + Case-B `[VAR-THROTTLED BUY]` / `[VAR DE-RISK TRIM]` | 3 bài test chuyên biệt + Kiểm toán 9/9 phiên |
+| **Tài chính #2** | F2 | Công tắc nhị phân `VIX > 22.0` gây nhảy tilt `0.40–0.57` & whipsaw | Xác suất stress Sigmoid $C^\infty$ (VIX/EMA3 + HY OAS) + Hysteresis (`>= 0.65`) | `test_macro_sigmoid_smooth_transition_across_vix_22` |
+| **Tài chính #3** | F3 | Rủi ro tương quan ẩn ("Đa dạng hóa giả" qua tên Theme) | Ma trận tương quan 60 phiên nhân quả + Chặn `MAX_PAIRWISE_CORR = 0.75` ở cả Case A & Case B | `test_correlation_guardrail_prevents_false_diversification` |
+| **Tài chính #4** | F4 | Ngưỡng đảo mã `SWAP_CONVICTION_HURDLE = 0.03` quá nhạy | Nâng lên **`0.10`** loại bỏ đảo mã nhiễu 3 ngày | `test_swap_conviction_hurdle_010_blocks_noisy_whipsaw` |
+
+---
+
+## 5. Kết quả Kiểm chứng Thực nghiệm & Backtest QDC Tháng 11/2026
+
+Kiểm chứng theo đúng **Luật thi QDC** (chỉ giao dịch Thứ Hai & Thứ Năm — 9 phiên trong tháng 11/2026, tối đa 5 lệnh/phiên, định giá khớp `T-1 Close` theo QDC FAQ Q1, huấn luyện lại Random Forest strictly `<= T-6` trước mỗi phiên — **100% Zero Look-Ahead Bias**):
+
+| Chỉ tiêu (02/11 → 30/11/2026 — Chuẩn luật QDC Q1 `T-1 Close`) | Baseline cũ (Chưa sửa) | Sau Lỗ hổng #1 (Phương án A) | **Production v2.5 (Đủ 4 nâng cấp)** | Benchmark: MSCI WORLD |
+| :--- | :---: | :---: | :---: | :---: |
+| **Tổng Lợi suất / NAV cuối (Vốn €10,000)** | `-6.42%` (`€9,357.77`) | `-5.22%` (`€9,478.39`) | **`-0.97%` (`€9,903.10`)** (`+545 bps`) | `-0.76%` (`€9,924.05`) |
+| **Biến động Năm hóa Thực tế** | `39.90%` | `33.91%` | **`19.14%`** *(thấp hơn MSCI World)* | `26.21%` |
+| **Sụt giảm Tối đa (Max Drawdown)** | `-16.03%` | `-13.18%` | **`-6.87%`** *(tốt hơn MSCI World)* | `-7.13%` |
+| **Phiên sụt mạnh nhất (20/11)** | `-5.28%` | `-4.29%` | **`-1.32%`** *(giảm 4× rủi ro đuôi)* | `-3.21%` |
+| **Tỷ số Sharpe / Sortino** | `-1.80` / `-1.86` | `-1.73` / `-1.83` | **`-0.52` / `-0.62`** | `-0.22` / `-0.22` |
+| **Tổng số lệnh / Turnover (€)** | `33` / `€36,344` | `34` / `€26,016` | **`23` / `€14,987`** (`-58.8%` churn) | `1` / `€10,000` |
+| **Tuân thủ rủi ro (`Risk_Approved` / `VaR ≤ 2%` / `MaxCorr ≤ 0.75`)** | Có phiên vi phạm drift | `9/9` đạt chuẩn VaR | **`9/9` (`100%`) Approved, `0` vi phạm, `MaxCorr ≤ 0.73`** | N/A |

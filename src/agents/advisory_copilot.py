@@ -65,8 +65,9 @@ def generate_etf_advise_thesis(
     regime = macro_briefing.macro_regime
     clean_action = str(action).upper() if action else "BUY"
 
-    # In Advise mode: Technical signal carries 85% weight, Macro News carries 15%
-    advise_conviction = round(float(np.clip(0.85 * composite_score + 0.15 * macro_tilt, -1.0, 1.0)), 3)
+    # Aligned with Production Optimizer: 60% Technical RF / 40% Pure Quantitative Macro Smooth Tilts
+    w_macro = float(np.clip(getattr(macro_briefing, "recommended_macro_weight", 0.40), 0.0, 0.50))
+    advise_conviction = round(float(np.clip((1.0 - w_macro) * composite_score + w_macro * macro_tilt, -1.0, 1.0)), 3)
 
     # Formulate Natural Language Mini-Thesis in institutional English
     if clean_action == "SELL":
@@ -149,7 +150,7 @@ def generate_etf_advise_thesis(
             if llm_txt:
                 executive_mini_thesis = llm_txt
                 synthesis_mode = meta_info.get("mode", "LLM_LIVE")
-                llm_model = meta_info.get("model", "gemini-3.5-flash")
+                llm_model = meta_info.get("model", "gemini-2.5-flash")
         except Exception:
             pass
 

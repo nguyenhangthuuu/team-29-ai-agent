@@ -3,44 +3,21 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Belfius ReBel | Institutional Asset Management Cockpit</title>
-  <!-- Google Fonts: DM Sans & JetBrains Mono -->
+  <title>Belfius ReBel | Smart ETF Investing</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,300;0,9..40,400;0,9..40,500;0,9..40,600;1,9..40,400&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
-  <!-- Tailwind CSS CDN -->
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
   <script src="https://cdn.tailwindcss.com"></script>
-  <!-- Chart.js CDN -->
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-  <!-- Lucide Icons CDN -->
-  <script src="https://unpkg.com/lucide@latest"></script>
   <script>
     tailwind.config = {
       theme: {
         extend: {
           colors: {
-            belfius: {
-              DEFAULT: '#B40036',
-              hover: '#9E002F',
-              border: '#450A1E',
-              subtle: '#1C060E',
-            },
-            rebel: {
-              lilac: '#E9D5FF',
-              lilacMuted: '#C084FC',
-            },
-            terminal: {
-              bg: '#080A0F',
-              panel: '#0E121B',
-              panelHover: '#131824',
-              border: '#1A2130',
-              borderSubtle: '#121722',
-              textMuted: '#8492A6',
-              textHigh: '#F8FAFC',
-            }
+            belfius: { DEFAULT: '#B40036', hover: '#94002C', light: '#FFF1F4' },
           },
           fontFamily: {
-            sans: ['"DM Sans"', '-apple-system', 'sans-serif'],
+            sans: ['Inter', '-apple-system', 'BlinkMacSystemFont', 'sans-serif'],
             mono: ['"JetBrains Mono"', 'monospace'],
           }
         }
@@ -48,2065 +25,451 @@
     }
   </script>
   <style>
-    body {
-      background-color: #080A0F;
-      color: #F8FAFC;
-      font-family: 'DM Sans', sans-serif;
-      font-weight: 300;
-      font-size: 0.8125rem;
-      letter-spacing: -0.015em;
-      overflow-x: hidden;
-    }
-    h1 { font-size: 1.65rem; font-weight: 600; line-height: 1.25; }
-    h2 { font-size: 1.3rem; font-weight: 600; line-height: 1.3; }
-    h3 { font-size: 1.0rem; font-weight: 500; line-height: 1.35; }
-    body, p { font-size: 0.8125rem; }
-    .tnum {
-      font-family: 'JetBrains Mono', monospace;
-      font-feature-settings: 'tnum' 1;
-      font-variant-numeric: tabular-nums;
-    }
-    ::-webkit-scrollbar {
-      width: 4px;
-      height: 4px;
-    }
-    ::-webkit-scrollbar-track {
-      background: #080A0F;
-    }
-    ::-webkit-scrollbar-thumb {
-      background: #1A2130;
-      border-radius: 2px;
-    }
-    ::-webkit-scrollbar-thumb:hover {
-      background: #B40036;
-    }
-    .has-tooltip {
-      position: relative;
-      cursor: help;
-    }
-    .tooltip-content {
-      visibility: hidden;
-      opacity: 0;
-      position: absolute;
-      z-index: 100;
-      bottom: 125%;
-      left: 50%;
-      transform: translateX(-50%);
-      width: 290px;
-      background: #0E121B;
-      border: 1px solid #B40036;
-      border-radius: 4px;
-      padding: 10px 12px;
-      font-size: 0.72rem;
-      line-height: 1.4;
-      color: #F8FAFC;
-      box-shadow: 0 12px 28px rgba(0, 0, 0, 0.85);
-      transition: opacity 0.12s ease-in-out, visibility 0.12s ease-in-out;
-      pointer-events: none;
-    }
-    .has-tooltip:hover .tooltip-content {
-      visibility: visible;
-      opacity: 1;
-    }
-    .modal-backdrop {
-      background: rgba(8, 10, 15, 0.88);
-      backdrop-filter: blur(4px);
-    }
-    input[type=range] {
-      accent-color: #B40036;
-    }
+    body { background: #F8FAFC; color: #0F172A; font-family: 'Inter', sans-serif; }
+    .tnum { font-variant-numeric: tabular-nums; }
+    details summary::-webkit-details-marker { display: none; }
+    details[open] .chevron { transform: rotate(180deg); }
   </style>
 </head>
-<body class="min-h-screen flex flex-col antialiased selection:bg-belfius selection:text-white">
+<body class="min-h-screen flex flex-col antialiased">
 
-  <!-- FULL-SCREEN BLOCKING LOADING OVERLAY -->
-  <div id="global-loading-overlay" class="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex flex-col items-center justify-center space-y-4 hidden pointer-events-auto">
-    <div class="relative w-16 h-16">
-      <div class="absolute inset-0 rounded-full border-4 border-belfius/20"></div>
-      <div class="absolute inset-0 rounded-full border-4 border-belfius border-t-transparent animate-spin"></div>
-    </div>
-    <div class="text-center space-y-1.5 px-4">
-      <div class="text-sm font-semibold tracking-wide text-white uppercase font-mono" id="loading-overlay-title">Processing Execution</div>
-      <div class="text-xs text-terminal-textMuted font-mono max-w-md" id="loading-overlay-msg">Synchronizing multi-agent network, calculating risk metrics, and updating ledger...</div>
-    </div>
-  </div>
-
-  <!-- TOP STATUS BAR: SIMULATION COCKPIT & NOTICE -->
-  <header class="border-b border-terminal-border bg-terminal-panel/95 backdrop-blur sticky top-0 z-40 px-3 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
-    <div class="flex items-center space-x-3">
-      <div class="flex items-center space-x-2">
-        <span class="w-2.5 h-2.5 rounded-full bg-belfius animate-pulse"></span>
-        <span class="font-bold tracking-wider text-base text-white">BELFIUS <span class="text-belfius">ReBel</span></span>
-      </div>
-      <span class="text-terminal-border">/</span>
-      <span class="text-rebel-lilac text-xs font-medium tracking-tight">QDC Team 29</span>
-      <span class="text-terminal-border hidden md:inline">/</span>
-      <span class="text-terminal-textMuted hidden md:inline text-xs">Institutional Asset Management Advisory Copilot</span>
-    </div>
-
-    <!-- Active Mode Indicators & Execution Date Anchor -->
-    <div class="flex items-center space-x-2.5 flex-wrap">
-      <!-- Session Mode (Simulation vs Live) -->
-      <div class="flex items-center space-x-1 bg-terminal-bg px-2 py-1 rounded border border-terminal-border">
-        <i data-lucide="activity" class="w-3.5 h-3.5 text-belfius"></i>
-        <span class="text-terminal-textMuted text-[11px]">Mode:</span>
-        <select id="sim-mode-select" onchange="onSimModeChanged()" class="bg-transparent text-white font-medium focus:outline-none cursor-pointer text-xs">
-          <option value="SIMULATION">Historical Simulation</option>
-          <option value="PRACTICE_LIVE">Competition Live Execution</option>
-        </select>
+  <!-- TOP NAVIGATION BAR (Minimal, Novice-First) -->
+  <header class="bg-white border-b border-slate-200 sticky top-0 z-30">
+    <div class="max-w-5xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+      <!-- Brand -->
+      <div class="flex items-center gap-2.5">
+        <div class="w-8 h-8 rounded-xl bg-belfius text-white font-bold flex items-center justify-center text-sm shadow-sm">R</div>
+        <div>
+          <div class="font-bold text-slate-900 tracking-tight leading-none">Belfius <span class="text-belfius">ReBel</span></div>
+          <div class="text-[11px] text-slate-500 mt-0.5" id="header-session-sub">Loading session...</div>
+        </div>
       </div>
 
-      <!-- Interaction Framework (Mandate vs Advise) -->
-      <div class="flex items-center space-x-1 bg-terminal-bg px-2 py-1 rounded border border-terminal-border">
-        <i data-lucide="user-check" class="w-3.5 h-3.5 text-rebel-lilac"></i>
-        <span class="text-terminal-textMuted text-[11px]">Framework:</span>
-        <select id="interaction-mode-select" onchange="onInteractionModeChanged()" class="bg-transparent text-white font-medium focus:outline-none cursor-pointer text-xs">
-          <option value="MANDATE">Autonomous Mandate</option>
-          <option value="ADVISE">Advisory Copilot</option>
-        </select>
-      </div>
+      <!-- 3 Clean Views -->
+      <nav class="flex items-center bg-slate-100 p-1 rounded-xl text-xs font-medium">
+        <button onclick="switchView('plan')" id="nav-plan" class="px-3.5 py-1.5 rounded-lg bg-white text-slate-900 shadow-sm transition">Today's Plan</button>
+        <button onclick="switchView('portfolio')" id="nav-portfolio" class="px-3.5 py-1.5 rounded-lg text-slate-600 hover:text-slate-900 transition">My Portfolio</button>
+        <button onclick="switchView('insights')" id="nav-insights" class="px-3.5 py-1.5 rounded-lg text-slate-600 hover:text-slate-900 transition">AI Insights</button>
+      </nav>
 
-      <!-- Trading Date (Day T) -->
-      <div class="flex items-center space-x-1.5 bg-terminal-bg px-2.5 py-1 rounded border border-terminal-border text-xs tnum">
-        <i data-lucide="calendar" class="w-3.5 h-3.5 text-amber-400"></i>
-        <span class="text-terminal-textMuted hidden sm:inline">Session Date:</span>
-        <select id="date-select" onchange="onDateChanged()" class="bg-transparent text-white font-medium focus:outline-none cursor-pointer">
-          <!-- Populated dynamically up to today 2026-11-22 -->
-        </select>
-      </div>
-
-      <!-- Time-Stepping Controls -->
-      <div class="flex items-center space-x-1">
-        <button onclick="stepNextDay()" id="btn-next-day" class="px-2.5 py-1 rounded bg-belfius/20 border border-belfius/40 hover:bg-belfius hover:text-white text-rebel-lilac text-xs transition flex items-center space-x-1" title="Advance to next trading session (Day T+1)">
-          <span>Next Session</span>
-          <i data-lucide="chevron-right" class="w-3.5 h-3.5"></i>
-        </button>
-
-        <button onclick="openJumpModal()" class="px-2 py-1 rounded border border-terminal-border hover:border-terminal-textMuted text-terminal-textMuted hover:text-white text-xs transition" title="Fast-forward to any future trading session up to current real-time date">
-          <i data-lucide="fast-forward" class="w-3.5 h-3.5"></i>
-        </button>
-
-        <button onclick="openResetModal()" class="px-2 py-1 rounded border border-terminal-border hover:border-rose-500/60 text-terminal-textMuted hover:text-rose-400 text-xs transition" title="Reset portfolio to initial €10,000 cash and reinitialize date">
-          <i data-lucide="rotate-ccw" class="w-3.5 h-3.5"></i>
-        </button>
-      </div>
+      <!-- Demo & Session Settings Drawer Trigger -->
+      <button onclick="toggleDemoDrawer()" class="px-3 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-600 text-xs font-medium flex items-center gap-1.5 transition" title="Session date, simulation controls & legacy UI">
+        <span>⚙</span>
+        <span class="hidden sm:inline">Session</span>
+      </button>
     </div>
   </header>
 
-  <!-- STRICT ANTI-LOOKAHEAD & TIMELINE NOTICE BANNER -->
-  <div class="bg-belfius-subtle border-b border-belfius/30 px-4 py-2 text-xs flex flex-wrap items-center justify-between gap-2 text-terminal-textHigh">
-    <div class="flex items-center space-x-2">
-      <i data-lucide="shield-alert" class="w-4 h-4 text-belfius flex-shrink-0"></i>
-      <span id="banner-notice-text">
-        Trading Session <strong class="text-white tnum" id="banner-t-date">2026-11-22</strong>. Execution price and quantitative models anchored to <strong class="text-rebel-lilac tnum" id="banner-asof-date">2026-11-20</strong> Close (Day T-1). Strict zero lookahead bias.
-      </span>
-    </div>
-    <div class="flex items-center space-x-3 text-[11px] text-terminal-textMuted tnum">
-      <div>News Sync: <strong class="text-white" id="banner-sync-freq">Hourly (0:00 - 23:00 CET)</strong></div>
-      <span>•</span>
-      <div>50 ETF Universe: <strong class="text-white" id="banner-stats-sync">Daily Cutoff (0:00 CET)</strong></div>
-    </div>
+  <!-- TOAST NOTIFICATION -->
+  <div id="toast-box" class="fixed bottom-5 right-5 z-50 hidden max-w-sm px-4 py-3 rounded-xl shadow-lg text-xs font-medium border transition"></div>
+
+  <!-- LOADING BAR -->
+  <div id="loading-bar" class="hidden bg-belfius-light border-b border-belfius/20 text-belfius text-xs py-2 px-4 text-center font-medium">
+    Updating AI plan with latest closing prices and risk checks...
   </div>
 
-  <!-- MAIN TERMINAL CONTENT -->
-  <main class="flex-1 max-w-[1600px] w-full mx-auto p-3 sm:p-5 lg:p-6 space-y-5">
+  <!-- MAIN CONTENT CONTAINER (Generous whitespace, max-w-5xl) -->
+  <main class="flex-1 max-w-5xl w-full mx-auto px-4 sm:px-6 py-6 space-y-6">
 
-    <!-- KPI TELEMETRY BAR (5 Core Institutional Wealth Management Metrics) -->
-    <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3.5">
-      <!-- KPI 1: NAV -->
-      <div class="bg-terminal-panel border border-terminal-border rounded p-3.5 space-y-1 hover:border-belfius/60 transition">
-        <div class="flex items-center justify-between">
-          <span class="text-[11px] text-terminal-textMuted uppercase font-medium tracking-wider has-tooltip">
-            Portfolio NAV
-            <span class="tooltip-content">Net Asset Value marked to previous market close (Day T-1). Initial seed capital is €10,000.00.</span>
-          </span>
-          <i data-lucide="wallet" class="w-3.5 h-3.5 text-belfius"></i>
+    <!-- ================================================================ -->
+    <!-- VIEW 1: TODAY'S PLAN (DEFAULT HOME FOR NOVICE INVESTORS) -->
+    <!-- ================================================================ -->
+    <section id="view-plan" class="space-y-6">
+
+      <!-- HERO SUMMARY: ONLY 3 CLEAR NUMBERS -->
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <div class="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm">
+          <div class="text-xs font-medium text-slate-500">Portfolio Value</div>
+          <div class="text-2xl font-bold text-slate-900 mt-1 tnum" id="hero-nav">--</div>
+          <div class="text-xs text-slate-500 mt-1 tnum" id="hero-cash">Cash available: --</div>
         </div>
-        <div id="kpi-nav" class="text-2xl font-light tnum text-white">€10,000.00</div>
-        <div class="text-[11px] text-terminal-textMuted">Mark-to-Market T-1 Close</div>
-      </div>
 
-      <!-- KPI 2: Cumulative Return -->
-      <div class="bg-terminal-panel border border-terminal-border rounded p-3.5 space-y-1 hover:border-belfius/60 transition">
-        <div class="flex items-center justify-between">
-          <span class="text-[11px] text-terminal-textMuted uppercase font-medium tracking-wider has-tooltip">
-            Cumulative Return
-            <span class="tooltip-content">Cumulative portfolio return relative to the €10,000 baseline capital. Zero transaction fee mandate per competition rules.</span>
-          </span>
-          <i data-lucide="trending-up" class="w-3.5 h-3.5 text-emerald-400"></i>
+        <div class="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm">
+          <div class="text-xs font-medium text-slate-500">Total Return</div>
+          <div class="text-2xl font-bold text-slate-900 mt-1 tnum" id="hero-return">--</div>
+          <div class="text-xs text-slate-500 mt-1" id="hero-benchmark">vs. World Market: --</div>
         </div>
-        <div id="kpi-return" class="text-2xl font-light tnum text-emerald-400">+0.00%</div>
-        <div class="text-[11px] text-terminal-textMuted">Zero-Fee Mandate</div>
-      </div>
 
-      <!-- KPI 3: Cash Reserve -->
-      <div class="bg-terminal-panel border border-terminal-border rounded p-3.5 space-y-1 hover:border-belfius/60 transition">
-        <div class="flex items-center justify-between">
-          <span class="text-[11px] text-terminal-textMuted uppercase font-medium tracking-wider has-tooltip">
-            Cash Reserve
-            <span class="tooltip-content">Unallocated euro liquidity. Risk mandate enforces 5.0% to 20.0% minimum defensive liquidity buffer.</span>
-          </span>
-          <i data-lucide="shield" class="w-3.5 h-3.5 text-rebel-lilac"></i>
-        </div>
-        <div id="kpi-cash" class="text-2xl font-light tnum text-white">€10,000.00 <span class="text-xs text-rebel-lilac font-normal" id="kpi-cash-pct">(100.0%)</span></div>
-        <div class="text-[11px] text-terminal-textMuted">Defensive Liquidity</div>
-      </div>
-
-      <!-- KPI 4: Parametric VaR -->
-      <div class="bg-terminal-panel border border-terminal-border rounded p-3.5 space-y-1 hover:border-belfius/60 transition">
-        <div class="flex items-center justify-between">
-          <span class="text-[11px] text-terminal-textMuted uppercase font-medium tracking-wider has-tooltip">
-            1D 95% Parametric VaR
-            <span class="tooltip-content">Value at Risk (1-Day, 95% Confidence): Maximum projected single-day portfolio loss under normal market conditions.</span>
-          </span>
-          <i data-lucide="alert-triangle" class="w-3.5 h-3.5 text-amber-400"></i>
-        </div>
-        <div id="kpi-var" class="text-2xl font-light tnum text-amber-300">1.48%</div>
-        <div class="text-[11px] text-terminal-textMuted">Target Ceiling &le; 3.00%</div>
-      </div>
-
-      <!-- KPI 5: Risk Manager Gate -->
-      <div class="bg-terminal-panel border border-terminal-border rounded p-3.5 space-y-1 hover:border-belfius/60 transition col-span-2 sm:col-span-1">
-        <div class="flex items-center justify-between">
-          <span class="text-[11px] text-terminal-textMuted uppercase font-medium tracking-wider has-tooltip">
-            Risk Manager Gate
-            <span class="tooltip-content">Automated multi-constraint risk audit verifying single-asset caps, theme limits, and leverage ceilings.</span>
-          </span>
-          <i data-lucide="check-circle" class="w-3.5 h-3.5 text-emerald-400" id="kpi-gate-icon"></i>
-        </div>
-        <div id="kpi-gate" class="text-2xl font-light text-emerald-400 flex items-center space-x-1.5">
-          <span>PASSED</span>
-        </div>
-        <div class="text-[11px] text-terminal-textMuted" id="kpi-gate-sub">0 Breaches Detected</div>
-      </div>
-    </div>
-
-    <!-- RISK WARNING / CRITIQUE BANNER -->
-    <div id="risk-alert-container" class="hidden bg-amber-950/40 border border-amber-600/60 rounded p-3 text-xs space-y-1">
-      <div class="flex items-center space-x-2 text-amber-300 font-medium">
-        <i data-lucide="alert-octagon" class="w-4 h-4 text-amber-400"></i>
-        <span>Risk Manager Compliance Advisory:</span>
-      </div>
-      <ul id="risk-alert-list" class="list-disc list-inside text-terminal-textMuted pl-2 space-y-0.5">
-        <!-- Dynamically populated -->
-      </ul>
-    </div>
-
-    <!-- VISUAL ANALYTICS: BENCHMARK TRAJECTORY (LINE) & ASSET ALLOCATION (DONUT) -->
-    <div class="grid grid-cols-1 md:grid-cols-3 gap-4 min-w-0">
-      <!-- 30-SESSION PERFORMANCE VS MSCI WORLD -->
-      <div class="md:col-span-2 bg-terminal-panel border border-terminal-border rounded p-4 space-y-3 min-w-0 overflow-hidden">
-        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-terminal-border pb-3">
-          <div class="flex items-center space-x-2">
-            <i data-lucide="line-chart" class="w-4 h-4 text-belfius"></i>
-            <h3 class="text-sm font-semibold text-white">Portfolio Equity Curve vs MSCI World Benchmark (30 Sessions)</h3>
+        <div class="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm flex flex-col justify-between">
+          <div class="text-xs font-medium text-slate-500">Risk &amp; Safety Check</div>
+          <div class="mt-1 flex items-center gap-2">
+            <span id="hero-safety-badge" class="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-semibold bg-slate-100 text-slate-600">Checking...</span>
           </div>
-          <div class="flex items-center space-x-4 text-xs tnum">
-            <div>ReBel NAV: <strong id="chart-port-ret" class="text-belfius font-bold">+0.00%</strong></div>
-            <div>MSCI World: <strong id="chart-bench-ret" class="text-sky-400 font-medium">+0.00%</strong></div>
-            <div>Excess Alpha: <strong id="chart-alpha" class="text-emerald-400 font-bold">+0.00%</strong></div>
+          <div class="text-xs text-slate-500 mt-1" id="hero-safety-sub">Daily downside cushion &amp; diversification</div>
+        </div>
+      </div>
+
+      <!-- SIMPLE RISK COMFORT PICKER + OPTIONAL PLAIN-ENGLISH PREFERENCE -->
+      <div class="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 class="text-sm font-semibold text-slate-900">Your Investing Style</h2>
+            <p class="text-xs text-slate-500">Pick how much daily movement you are comfortable with. Limits adjust automatically.</p>
+          </div>
+          <div class="flex items-center gap-1.5 bg-slate-100 p-1 rounded-xl text-xs font-medium">
+            <button onclick="selectProfile('CONSERVATIVE')" id="prof-CONSERVATIVE" class="px-3 py-1.5 rounded-lg text-slate-600 hover:text-slate-900 transition">Cautious</button>
+            <button onclick="selectProfile('MODERATE')" id="prof-MODERATE" class="px-3 py-1.5 rounded-lg bg-white text-slate-900 shadow-sm transition">Balanced</button>
+            <button onclick="selectProfile('AGGRESSIVE')" id="prof-AGGRESSIVE" class="px-3 py-1.5 rounded-lg text-slate-600 hover:text-slate-900 transition">Growth</button>
           </div>
         </div>
-        <div class="h-64 w-full relative min-w-0">
-          <canvas id="portfolioChart"></canvas>
+
+        <!-- Optional Natural-Language Preference -->
+        <div class="flex flex-col sm:flex-row gap-2">
+          <input id="user-pref-input" type="text" placeholder="Optional preference (e.g. 'Avoid crypto, prefer gold and more cash')..."
+            class="flex-1 text-xs px-3.5 py-2 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:border-belfius transition">
+          <button onclick="refreshPlan()" class="px-4 py-2 rounded-xl border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-semibold transition whitespace-nowrap">
+            Update Plan
+          </button>
         </div>
       </div>
 
-      <!-- PORTFOLIO ASSET ALLOCATION & RISK EXPOSURE (DONUT CHART) -->
-      <div class="bg-terminal-panel border border-terminal-border rounded p-4 space-y-3 flex flex-col justify-between min-w-0 overflow-hidden">
-        <div class="flex items-center justify-between border-b border-terminal-border pb-3">
-          <div class="flex items-center space-x-2">
-            <i data-lucide="pie-chart" class="w-4 h-4 text-rebel-lilac"></i>
-            <h3 class="text-sm font-semibold text-white">Asset Allocation & Risk Exposure</h3>
-          </div>
-          <span class="text-[11px] text-terminal-textMuted tnum" id="donut-asset-count">100.0% Cash</span>
-        </div>
-        <div class="h-52 w-full relative min-w-0">
-          <canvas id="allocationDonutChart"></canvas>
-        </div>
-        <div class="grid grid-cols-2 gap-2 text-[11px] tnum border-t border-terminal-border pt-2.5">
-          <div class="text-terminal-textMuted">Cash Buffer: <strong id="donut-cash-summary" class="text-emerald-400">100.0%</strong></div>
-          <div class="text-terminal-textMuted text-right">Max Single Asset: <strong id="donut-max-single" class="text-white">0.0%</strong></div>
-        </div>
-      </div>
-    </div>
-
-    <!-- INTERACTIVE CONTROL PANEL (Risk Profile & Execution Trigger) -->
-    <div class="bg-terminal-panel border border-terminal-border rounded p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
-      <div class="flex flex-wrap items-center gap-4">
-        <!-- Risk Profile Mandate -->
-        <div class="flex items-center space-x-2">
-          <span class="text-terminal-textMuted">MiFID II Risk Profile:</span>
-          <select id="risk-select" onchange="runRebalance()" class="bg-terminal-bg text-white font-medium focus:outline-none cursor-pointer px-2.5 py-1 rounded border border-terminal-border">
-            <option value="MODERATE" selected>Moderate (Balanced Growth &bull; 18% Cap)</option>
-            <option value="CONSERVATIVE">Conservative (Capital Preservation &bull; 12% Cap)</option>
-            <option value="AGGRESSIVE">Aggressive (High Growth &bull; 20% Cap)</option>
-          </select>
-        </div>
-
-        <!-- Auto-Step Checkbox -->
-        <label class="flex items-center space-x-2 cursor-pointer text-terminal-textMuted hover:text-white transition">
-          <input type="checkbox" id="check-auto-step" checked class="rounded border-terminal-border bg-terminal-bg">
-          <span>Auto-advance to next trading session (T+1) after execution</span>
-        </label>
-      </div>
-
-      <div class="flex items-center space-x-2">
-        <button onclick="refreshMarketData()" id="btn-refresh-data" title="Download latest Xetra/Brussels/Milan EUR close prices and update ML model" class="px-3 py-1.5 rounded border border-sky-600/70 bg-sky-950/40 hover:bg-sky-900/60 text-sky-300 font-medium transition flex items-center space-x-1.5 shadow">
-          <i data-lucide="download-cloud" class="w-3.5 h-3.5"></i>
-          <span>Refresh Prices</span>
-        </button>
-
-        <button onclick="runRebalance()" id="btn-rebalance" class="px-3.5 py-1.5 rounded bg-belfius hover:bg-belfius-hover text-white font-medium transition flex items-center space-x-1.5 shadow">
-          <i data-lucide="refresh-cw" class="w-3.5 h-3.5" id="rebalance-icon"></i>
-          <span>Run Multi-Agent Allocation</span>
-        </button>
-
-        <button onclick="openOrderTicketModal()" id="btn-export-ticket" title="Export exact Belfius QDC Order Form ticket (ISIN, Exchange, T-1 Close, EUR, Fractional Units)" class="px-3 py-1.5 rounded border border-amber-500/70 bg-amber-950/40 hover:bg-amber-900/60 text-amber-300 font-medium transition flex items-center space-x-1.5 shadow">
-          <i data-lucide="file-spreadsheet" class="w-3.5 h-3.5"></i>
-          <span>Belfius Ticket</span>
-        </button>
-
-        <button onclick="executeOrders()" id="btn-execute" class="px-4 py-1.5 rounded border border-emerald-600 bg-emerald-950/50 hover:bg-emerald-900 text-emerald-300 font-medium transition flex items-center space-x-1.5 shadow">
-          <i data-lucide="check" class="w-3.5 h-3.5"></i>
-          <span id="btn-execute-text">Execute Orders at Previous Close</span>
-        </button>
-      </div>
-    </div>
-
-    <!-- TERMINAL TABS NAVIGATION -->
-    <div class="border-b border-terminal-border flex items-center space-x-1 text-xs overflow-x-auto">
-      <button onclick="switchTab('orders')" id="tab-btn-orders" class="px-4 py-2.5 border-b-2 border-belfius text-white font-medium flex items-center space-x-2 transition whitespace-nowrap">
-        <i data-lucide="layers" class="w-3.5 h-3.5 text-belfius"></i>
-        <span id="tab-title-orders">Order Blotter (Autonomous Mandate)</span>
-      </button>
-
-      <button onclick="switchTab('etfstats')" id="tab-btn-etfstats" class="px-4 py-2.5 border-b-2 border-transparent text-terminal-textMuted hover:text-white font-medium flex items-center space-x-2 transition whitespace-nowrap">
-        <i data-lucide="bar-chart-2" class="w-3.5 h-3.5 text-amber-400"></i>
-        <span>50 ETF Universe Metrics</span>
-      </button>
-
-      <button onclick="switchTab('macro')" id="tab-btn-macro" class="px-4 py-2.5 border-b-2 border-transparent text-terminal-textMuted hover:text-white font-medium flex items-center space-x-2 transition whitespace-nowrap">
-        <i data-lucide="globe" class="w-3.5 h-3.5 text-cyan-400"></i>
-        <span>Macro Policy & Central Banks</span>
-      </button>
-
-      <button onclick="switchTab('news')" id="tab-btn-news" class="px-4 py-2.5 border-b-2 border-transparent text-terminal-textMuted hover:text-white font-medium flex items-center space-x-2 transition whitespace-nowrap">
-        <i data-lucide="newspaper" class="w-3.5 h-3.5 text-emerald-400"></i>
-        <span>5-Day Intelligence Stream</span>
-      </button>
-
-      <button onclick="switchTab('ledger')" id="tab-btn-ledger" class="px-4 py-2.5 border-b-2 border-transparent text-terminal-textMuted hover:text-white font-medium flex items-center space-x-2 transition whitespace-nowrap">
-        <i data-lucide="receipt" class="w-3.5 h-3.5 text-fuchsia-400"></i>
-        <span>Execution Blotter & Ledger</span>
-      </button>
-    </div>
-
-    <!-- ===================================================================== -->
-    <!-- TAB 1: ORDER BLOTTER (AUTONOMOUS MANDATE VS ADVISORY COPILOT) -->
-    <!-- ===================================================================== -->
-    <section id="tab-orders" class="space-y-4">
-      
-      <!-- MANDATE MODE CONTAINER -->
-      <div id="mandate-orders-container" class="space-y-4">
-        <div class="bg-terminal-panel border border-terminal-border rounded overflow-hidden">
-          <div class="p-4 border-b border-terminal-border flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <div class="flex items-center space-x-2">
-                <span class="px-2 py-0.5 rounded text-[10px] uppercase font-semibold bg-belfius text-white tracking-wide">Autonomous Mandate</span>
-                <h3 class="text-sm font-semibold text-white">Top 5 Multi-Factor Allocation (Strict &le; 5 Orders per Session)</h3>
-              </div>
-              <p class="text-xs text-terminal-textMuted mt-1">Capital sized proportionally to combined ML Alpha and Macro Conviction. You may switch to Advisory Copilot to customize orders.</p>
+      <!-- TODAY'S RECOMMENDED MOVES (MANDATE VIEW) -->
+      <div id="mandate-panel" class="bg-white border border-slate-200 rounded-2xl shadow-sm overflow-hidden">
+        <div class="p-5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div class="flex items-center gap-2">
+              <h2 class="text-base font-bold text-slate-900">Today's Recommended Moves</h2>
+              <span class="px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-100 text-slate-600 tnum" id="plan-order-count">0 / 5 orders</span>
             </div>
-            <div class="flex items-center space-x-2">
-              <button onclick="switchToAdviseMode()" class="px-3 py-1.5 rounded bg-terminal-bg border border-rebel-lilac/50 hover:border-rebel-lilac text-rebel-lilac text-xs font-medium transition flex items-center space-x-1.5">
-                <i data-lucide="sliders" class="w-3.5 h-3.5"></i>
-                <span>Switch to Advisory Copilot</span>
-              </button>
-              <span class="px-2.5 py-1 rounded bg-belfius/10 text-belfius border border-belfius/30 text-xs font-medium" id="badge-theme">
-                Tactical Allocation
-              </span>
-            </div>
+            <p class="text-xs text-slate-500 mt-0.5" id="plan-subtitle">Balanced across low-correlation ETFs using closing prices from previous trading day.</p>
           </div>
-
-          <div class="overflow-x-auto w-full">
-            <table class="w-full text-left text-xs min-w-[1100px]">
-              <thead class="bg-terminal-bg border-b border-terminal-border text-terminal-textMuted uppercase text-[10px] tracking-wider">
-                <tr>
-                  <th class="py-3 px-3">Action</th>
-                  <th class="py-3 px-3">Ticker</th>
-                  <th class="py-3 px-3">Fund Name & ISIN</th>
-                  <th class="py-3 px-3">Theme</th>
-                  <th class="py-3 px-3 tnum">Target Weight</th>
-                  <th class="py-3 px-3 tnum">Allocation (EUR)</th>
-                  <th class="py-3 px-3 tnum">Execution Price</th>
-                  <th class="py-3 px-3 tnum has-tooltip">
-                    Conviction Score
-                    <span class="tooltip-content">Multi-factor conviction: 85% Machine Learning Alpha Outperformance Probability + 15% Macro Policy Tilt.</span>
-                  </th>
-                  <th class="py-3 px-3">30-Day Trajectory</th>
-                  <th class="py-3 px-3 min-w-[320px]">Investment Thesis</th>
-                </tr>
-              </thead>
-              <tbody id="orders-table-body" class="divide-y divide-terminal-border/60">
-                <!-- Dynamically populated -->
-              </tbody>
-            </table>
-          </div>
+          <button onclick="openAdviseEditor()" class="text-xs font-medium text-belfius hover:underline">
+            Customize orders myself →
+          </button>
         </div>
-      </div>
 
-      <!-- ADVISE MODE CONTAINER (5 INTERACTIVE CUSTOM ORDER CARDS WITH BUY / SELL) -->
-      <div id="advise-orders-container" class="hidden space-y-4">
-        <div class="bg-terminal-panel border border-rebel-lilac/30 rounded p-4 space-y-3">
-          <div class="flex flex-wrap items-center justify-between gap-2 border-b border-terminal-border pb-3">
-            <div>
-              <div class="flex items-center space-x-2">
-                <span class="px-2 py-0.5 rounded text-[10px] uppercase font-semibold bg-rebel-lilac text-black tracking-wide font-bold">Advisory Copilot</span>
-                <h3 class="text-sm font-semibold text-white">Custom Portfolio Engineering (Select 5 Orders &bull; BUY or SELL)</h3>
-              </div>
-              <p class="text-xs text-terminal-textMuted mt-1">
-                Customize up to 5 orders with explicit BUY or SELL actions. Macro news weight is reduced to 15% to eliminate headline noise. AI synthesizes a concise institutional thesis.
-              </p>
-            </div>
-            <button onclick="switchToMandateMode()" class="px-3 py-1.5 rounded bg-terminal-bg border border-belfius/50 hover:border-belfius text-belfius text-xs font-medium transition flex items-center space-x-1.5">
-              <i data-lucide="layers" class="w-3.5 h-3.5"></i>
-              <span>Revert to Autonomous Mandate</span>
+        <!-- Alert strip if any hard/soft advisory exists -->
+        <div id="plan-advisory-box" class="hidden mx-5 mt-4 p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 space-y-1"></div>
+
+        <!-- Clean Action Cards List -->
+        <div id="plan-orders-list" class="divide-y divide-slate-100">
+          <div class="p-8 text-center text-xs text-slate-400">Preparing today's investment plan...</div>
+        </div>
+
+        <!-- Single Clear Action Footer -->
+        <div class="p-5 bg-slate-50 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
+          <div class="text-xs text-slate-500">
+            Post-trade cash reserve: <strong class="text-slate-900 tnum" id="plan-post-cash">--%</strong>
+            <span class="mx-1.5 text-slate-300">•</span>
+            <span>Execution price anchored to <strong class="text-slate-700 tnum" id="plan-asof-date">--</strong> close</span>
+          </div>
+          <div class="flex items-center gap-2.5">
+            <button onclick="openTicketModal()" class="px-4 py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold transition">
+              Copy Belfius Ticket
             </button>
-          </div>
-
-          <!-- Total Allocation Budget Meter -->
-          <div class="flex items-center justify-between text-xs tnum bg-terminal-bg p-3 rounded border border-terminal-border">
-            <div>Total Invested Weight: <strong id="advise-total-weight" class="text-white font-bold">0.0%</strong> / 88.0% max</div>
-            <div>Cash Reserve: <strong id="advise-cash-weight" class="text-emerald-400 font-bold">100.0%</strong></div>
-            <div id="advise-budget-status" class="text-emerald-400 font-medium">Compliant with Risk Rules</div>
-          </div>
-
-          <!-- 5 Custom Order Selection Cards -->
-          <div class="grid grid-cols-1 gap-4" id="advise-cards-grid">
-            <!-- Dynamically populated 5 order cards -->
-          </div>
-
-          <div class="flex justify-end pt-2">
-            <button onclick="submitAdviseOrders()" class="px-5 py-2.5 rounded bg-belfius hover:bg-belfius-hover text-white text-xs font-semibold transition flex items-center space-x-2 shadow-lg">
-              <i data-lucide="check-check" class="w-4 h-4"></i>
-              <span>Audit Risk & Apply 5 Custom Orders</span>
+            <button onclick="executeCurrentPlan()" id="btn-primary-execute" class="px-5 py-2.5 rounded-xl bg-belfius hover:bg-belfius-hover text-white text-xs font-semibold shadow-sm transition">
+              Approve &amp; Execute Plan
             </button>
           </div>
         </div>
       </div>
-    </section>
 
-    <!-- ===================================================================== -->
-    <!-- TAB 2: 50 ETF UNIVERSE METRICS (OFFICIAL 0:00 CET CUTOFF) -->
-    <!-- ===================================================================== -->
-    <section id="tab-etfstats" class="space-y-4 hidden">
-      <div class="bg-terminal-panel border border-terminal-border rounded overflow-hidden">
-        <div class="p-4 border-b border-terminal-border flex flex-wrap items-center justify-between gap-2">
+      <!-- CUSTOMIZE ORDERS PANEL (ADVISE MODE — HIDDEN BY DEFAULT) -->
+      <div id="advise-panel" class="hidden bg-white border border-slate-200 rounded-2xl shadow-sm p-5 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
           <div>
-            <div class="flex items-center space-x-2">
-              <span class="px-2 py-0.5 rounded text-[10px] uppercase font-semibold bg-amber-500/20 text-amber-300 border border-amber-500/30">Institutional Universe</span>
-              <h3 class="text-sm font-semibold text-white">50 UCITS ETF Quantitative Performance & Risk Registry</h3>
-            </div>
-            <p class="text-xs text-terminal-textMuted mt-1">
-              Hover cursor over table headers for academic formulas and definitions. Calculated strictly from previous market close.
-            </p>
+            <h2 class="text-base font-bold text-slate-900">Customize Today's Orders (Advise Mode)</h2>
+            <p class="text-xs text-slate-500">Pick up to 5 BUY or SELL orders. Your Risk Guardrails check every change automatically.</p>
           </div>
-          <div class="text-right text-xs tnum text-terminal-textMuted">
-            <div>Cadence: <strong class="text-white">Daily at 0:00 CET</strong></div>
-            <div class="text-[11px]">Cutoff: <strong class="text-amber-400" id="stats-last-updated">2026-11-20 00:00 CET</strong></div>
-          </div>
+          <button onclick="closeAdviseEditor()" class="text-xs font-medium text-slate-600 hover:text-slate-900">
+            ← Back to AI Plan
+          </button>
         </div>
 
-        <!-- Filter bar for 50 ETFs -->
-        <div class="p-3 bg-terminal-bg border-b border-terminal-border flex flex-wrap items-center justify-between gap-3 text-xs">
-          <div class="flex items-center space-x-2">
-            <span class="text-terminal-textMuted">Search:</span>
-            <input type="text" id="stats-search" oninput="filterStatsTable()" placeholder="Ticker or Fund name..." class="bg-terminal-panel text-white px-2.5 py-1 rounded border border-terminal-border focus:outline-none focus:border-belfius w-64 text-xs">
-          </div>
-          <div class="flex items-center space-x-2">
-            <span class="text-terminal-textMuted">Filter Theme:</span>
-            <select id="stats-theme-filter" onchange="filterStatsTable()" class="bg-terminal-panel text-white px-2.5 py-1 rounded border border-terminal-border focus:outline-none text-xs">
-              <option value="ALL">All Themes (50 ETFs)</option>
-              <!-- Populated dynamically -->
-            </select>
-          </div>
+        <div class="flex flex-wrap items-center justify-between gap-2 text-xs bg-slate-50 p-3 rounded-xl border border-slate-200 tnum">
+          <div>Allocated: <strong id="advise-sum-pct">0.0%</strong> / <strong id="advise-max-pct">90.0%</strong> max</div>
+          <div>Cash Buffer: <strong id="advise-cash-pct" class="text-emerald-700">100.0%</strong></div>
+          <div id="advise-limit-msg" class="font-medium text-emerald-700">Within your safety limits</div>
         </div>
 
-        <div class="overflow-x-auto w-full">
-          <table class="w-full text-left text-xs min-w-[1050px]">
-            <thead class="bg-terminal-bg border-b border-terminal-border text-terminal-textMuted uppercase text-[10px] tracking-wider">
-              <tr>
-                <th class="py-3 px-3">Ticker</th>
-                <th class="py-3 px-3 min-w-[220px]">Fund Name & ISIN</th>
-                <th class="py-3 px-3">Theme</th>
-                <th class="py-3 px-3 tnum">Previous Close</th>
-                <th class="py-3 px-3 tnum has-tooltip">
-                  Return % p.a.
-                  <span class="tooltip-content" id="tt-return-pa">Compound Annual Growth Rate (CAGR) computed over trailing 252 sessions.</span>
-                </th>
-                <th class="py-3 px-3 has-tooltip">
-                  30D Price Trend
-                  <span class="tooltip-content" id="tt-trend-30d">30-session price trajectory sparkline and percentage return.</span>
-                </th>
-                <th class="py-3 px-3 tnum has-tooltip">
-                  Volatility % p.a.
-                  <span class="tooltip-content" id="tt-vol-pa">Annualized log volatility scaled by square root of 252 trading sessions.</span>
-                </th>
-                <th class="py-3 px-3 tnum has-tooltip">
-                  Max Drawdown %
-                  <span class="tooltip-content" id="tt-max-dd">Peak-to-trough capital decline over trailing 252 sessions.</span>
-                </th>
-                <th class="py-3 px-3 tnum has-tooltip">
-                  Sharpe Ratio
-                  <span class="tooltip-content" id="tt-sharpe">Risk-adjusted return above European risk-free rate (Rf = 2.5%).</span>
-                </th>
-                <th class="py-3 px-3 tnum has-tooltip">
-                  6M Momentum %
-                  <span class="tooltip-content" id="tt-mom-6m">Trailing 126-session (~6 month) cumulative price appreciation.</span>
-                </th>
-              </tr>
-            </thead>
-            <tbody id="etf-stats-table-body" class="divide-y divide-terminal-border/60">
-              <!-- Dynamically populated -->
-            </tbody>
-          </table>
+        <div id="advise-rows" class="space-y-3"></div>
+
+        <div class="flex justify-end gap-2 pt-2">
+          <button onclick="closeAdviseEditor()" class="px-4 py-2 rounded-xl border border-slate-200 text-xs font-medium text-slate-600 hover:bg-slate-50">Cancel</button>
+          <button onclick="applyAdvisePlan()" class="px-5 py-2 rounded-xl bg-belfius hover:bg-belfius-hover text-white text-xs font-semibold shadow-sm">
+            Check Safety &amp; Apply Custom Plan
+          </button>
         </div>
       </div>
     </section>
 
-    <!-- ===================================================================== -->
-    <!-- TAB 3: MACRO POLICY & CENTRAL BANKS -->
-    <!-- ===================================================================== -->
-    <section id="tab-macro" class="space-y-4 hidden">
-      <div class="bg-terminal-panel border border-terminal-border rounded p-4 space-y-4">
-        <div class="flex items-center justify-between border-b border-terminal-border pb-3">
-          <div class="flex items-center space-x-2">
-            <i data-lucide="shield-check" class="w-4 h-4 text-cyan-400"></i>
-            <h3 class="text-sm font-semibold text-white">Central Bank Policy Stance & Sector Transmission Matrix</h3>
-          </div>
-          <span class="text-xs text-terminal-textMuted tnum">Updated per Official Statement Releases</span>
-        </div>
-
-        <!-- Executive Narrative -->
-        <div class="bg-terminal-bg p-3.5 rounded border border-terminal-border text-xs leading-relaxed text-terminal-textHigh space-y-2">
-          <div class="font-semibold text-rebel-lilac flex items-center space-x-1.5">
-            <i data-lucide="file-text" class="w-3.5 h-3.5 text-rebel-lilac"></i>
-            <span>Executive Monetary Narrative:</span>
-          </div>
-          <p id="macro-memo-text" class="text-terminal-textMuted">
-            Evaluating transatlantic policy rate divergence and liquidity conditions across major asset classes...
-          </p>
-        </div>
-
-        <!-- 4 Key Sector Policies -->
-        <div class="grid grid-cols-1 md:grid-cols-2 gap-3" id="central-bank-sectors-grid">
-          <!-- Dynamically populated -->
-        </div>
-      </div>
-    </section>
-
-    <!-- ===================================================================== -->
-    <!-- TAB 4: 5-DAY NEWS INTELLIGENCE STREAM (REAL SOURCES & URLS) -->
-    <!-- ===================================================================== -->
-    <section id="tab-news" class="space-y-4 hidden">
-      <div class="bg-terminal-panel border border-terminal-border rounded overflow-hidden">
-        <div class="p-4 border-b border-terminal-border flex flex-wrap items-center justify-between gap-2">
+    <!-- ================================================================ -->
+    <!-- VIEW 2: MY PORTFOLIO -->
+    <!-- ================================================================ -->
+    <section id="view-portfolio" class="hidden space-y-6">
+      <!-- Equity Curve vs World Market -->
+      <div class="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <div class="flex items-center space-x-2">
-              <span class="px-2 py-0.5 rounded text-[10px] uppercase font-semibold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">Verified Sources</span>
-              <h3 class="text-sm font-semibold text-white">5-Day Macroeconomic News Intelligence Stream</h3>
+            <h2 class="text-sm font-bold text-slate-900">Your Portfolio vs. Global Stock Market</h2>
+            <p class="text-xs text-slate-500">Daily mark-to-market value in EUR compared with MSCI World.</p>
+          </div>
+          <div class="flex items-center gap-4 text-xs tnum">
+            <span>You: <strong id="pf-ret-you" class="text-belfius">--</strong></span>
+            <span>World: <strong id="pf-ret-world" class="text-slate-600">--</strong></span>
+          </div>
+        </div>
+        <div class="h-64 w-full relative">
+          <canvas id="equityChart"></canvas>
+        </div>
+      </div>
+
+      <!-- Current Holdings & Cash Bars -->
+      <div class="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm space-y-4">
+        <div class="flex items-center justify-between">
+          <h2 class="text-sm font-bold text-slate-900">What You Own Right Now</h2>
+          <span class="text-xs text-slate-500 tnum" id="pf-holdings-summary">--</span>
+        </div>
+        <div id="pf-holdings-bars" class="space-y-3">
+          <div class="text-xs text-slate-400">100% Cash — execute your first plan to see holdings here.</div>
+        </div>
+      </div>
+
+      <!-- HITL Proposed vs. Executed Trade Journal & Actual Valuation -->
+      <div class="bg-white border border-slate-200 rounded-2xl shadow-sm overflow-hidden">
+        <div class="p-5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 class="text-sm font-bold text-slate-900">HITL Trade Journal (AI Proposed vs. Actually Executed)</h2>
+            <p class="text-xs text-slate-500 mt-0.5" id="journal-hitl-summary">Portfolio value is automatically recalculated from the ETFs you actually traded.</p>
+          </div>
+          <button onclick="openHitlJournalModal()" class="px-3.5 py-2 rounded-xl bg-belfius hover:bg-belfius-hover text-white text-xs font-semibold shadow-sm transition">
+            + Log Actual Executed Trades
+          </button>
+        </div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-left text-xs">
+            <thead class="bg-slate-50 text-slate-500 border-b border-slate-100">
+              <tr>
+                <th class="py-2.5 px-4 font-medium">Session</th>
+                <th class="py-2.5 px-4 font-medium">Decision</th>
+                <th class="py-2.5 px-4 font-medium">AI Proposed Orders</th>
+                <th class="py-2.5 px-4 font-medium">Actually Executed (HITL)</th>
+                <th class="py-2.5 px-4 font-medium">Notes</th>
+              </tr>
+            </thead>
+            <tbody id="pf-journal-body" class="divide-y divide-slate-100">
+              <tr><td colspan="5" class="py-6 text-center text-slate-400">No HITL journal entries logged yet.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Recent Trade History -->
+      <div class="bg-white border border-slate-200 rounded-2xl shadow-sm overflow-hidden">
+        <div class="p-5 border-b border-slate-100">
+          <h2 class="text-sm font-bold text-slate-900">Executed Trade History</h2>
+        </div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-left text-xs">
+            <thead class="bg-slate-50 text-slate-500 border-b border-slate-100">
+              <tr>
+                <th class="py-2.5 px-4 font-medium">Date</th>
+                <th class="py-2.5 px-4 font-medium">Action</th>
+                <th class="py-2.5 px-4 font-medium">ETF</th>
+                <th class="py-2.5 px-4 font-medium tnum">Price (€)</th>
+                <th class="py-2.5 px-4 font-medium tnum">Units</th>
+                <th class="py-2.5 px-4 font-medium tnum">Total (€)</th>
+              </tr>
+            </thead>
+            <tbody id="pf-history-body" class="divide-y divide-slate-100"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================================================================ -->
+    <!-- VIEW 3: AI INSIGHTS (PROGRESSIVE DISCLOSURE FOR CURIOUS USERS & JUDGES) -->
+    <!-- ================================================================ -->
+    <section id="view-insights" class="hidden space-y-4">
+      <div class="text-xs text-slate-500">
+        Expand any section below to inspect the quantitative macro engine, archived central bank PDFs, or full risk &amp; correlation audit.
+      </div>
+
+      <!-- Accordion 1: Market Weather (40% Quantitative Macro) -->
+      <details open class="bg-white border border-slate-200 rounded-2xl shadow-sm group">
+        <summary class="p-5 cursor-pointer flex items-center justify-between list-none">
+          <div>
+            <div class="flex items-center gap-2">
+              <span class="font-bold text-sm text-slate-900">1. Market Weather &amp; Macro Indicators</span>
+              <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-sky-50 text-sky-700 border border-sky-200">40% Model Weight</span>
             </div>
-            <p class="text-xs text-terminal-textMuted mt-1">
-              Click publisher badges to verify underlying reporting at the original source. Anti-lookahead boundary enforced.
-            </p>
+            <p class="text-xs text-slate-500 mt-0.5">100% hard data from ECB &amp; US Federal Reserve (FRED/ALFRED) — smooth Sigmoid stress gauge.</p>
           </div>
-          <div class="text-right text-xs tnum text-terminal-textMuted">
-            <div>Audited Articles: <strong class="text-white" id="news-total-count">0</strong></div>
-            <div class="text-[11px]">Window: <strong class="text-rebel-lilac" id="news-window-range">Trailing 5 Days</strong></div>
+          <span class="chevron text-slate-400 transition-transform">▼</span>
+        </summary>
+        <div class="px-5 pb-5 space-y-4 border-t border-slate-100 pt-4">
+          <div class="flex flex-wrap items-center justify-between gap-3 bg-slate-50 p-3.5 rounded-xl border border-slate-200">
+            <div>
+              <div class="text-xs text-slate-500">Current Market Mood (Sigmoid Stress Gauge)</div>
+              <div class="text-sm font-bold text-slate-900 mt-0.5" id="ins-mood-label">--</div>
+            </div>
+            <div class="w-48">
+              <div class="flex justify-between text-[11px] text-slate-500 tnum mb-1">
+                <span>Calm</span>
+                <strong id="ins-stress-pct">--%</strong>
+                <span>Stressed</span>
+              </div>
+              <div class="w-full h-2 bg-slate-200 rounded-full overflow-hidden">
+                <div id="ins-stress-bar" class="h-full bg-emerald-500 transition-all" style="width: 0%"></div>
+              </div>
+            </div>
           </div>
-        </div>
 
-        <div class="overflow-x-auto w-full">
-          <table class="w-full text-left text-xs min-w-[950px]">
-            <thead class="bg-terminal-bg border-b border-terminal-border text-terminal-textMuted uppercase text-[10px] tracking-wider">
-              <tr>
-                <th class="py-3 px-3">Published (CET)</th>
-                <th class="py-3 px-3">Thematic Tag</th>
-                <th class="py-3 px-3 tnum">Sentiment Score</th>
-                <th class="py-3 px-3 min-w-[340px]">Headline Title</th>
-                <th class="py-3 px-3 whitespace-nowrap">Publisher & Source Link</th>
-              </tr>
-            </thead>
-            <tbody id="news-table-body" class="divide-y divide-terminal-border/60">
-              <!-- Dynamically populated -->
-            </tbody>
-          </table>
+          <div id="ins-rates-grid" class="grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-xs tnum"></div>
+
+          <div>
+            <div class="text-[11px] font-semibold text-slate-500 uppercase tracking-wide mb-2">10 Sector Macro Tilts (Smooth Sigmoid Blended)</div>
+            <div id="ins-tilts-pills" class="flex flex-wrap gap-1.5 text-xs tnum"></div>
+          </div>
         </div>
-      </div>
+      </details>
+
+      <!-- Accordion 2: Central Bank Briefs (0% Weight — HITL Awareness Only) -->
+      <details class="bg-white border border-slate-200 rounded-2xl shadow-sm group">
+        <summary class="p-5 cursor-pointer flex items-center justify-between list-none">
+          <div>
+            <div class="flex items-center gap-2">
+              <span class="font-bold text-sm text-slate-900">2. Official Fed &amp; ECB Report Summaries</span>
+              <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-50 text-amber-800 border border-amber-200">0% Auto-Weight · Human Awareness Only</span>
+            </div>
+            <p class="text-xs text-slate-500 mt-0.5">Archived official PDF executive summaries &amp; divergence alerts — isolated so news noise never distorts weights.</p>
+          </div>
+          <span class="chevron text-slate-400 transition-transform">▼</span>
+        </summary>
+        <div class="px-5 pb-5 space-y-3 border-t border-slate-100 pt-4">
+          <div id="ins-cb-pdfs" class="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs"></div>
+          <div id="ins-cb-alerts" class="hidden p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 space-y-1"></div>
+        </div>
+      </details>
+
+      <!-- Accordion 3: Technical Risk Audit & 50-ETF Explorer -->
+      <details class="bg-white border border-slate-200 rounded-2xl shadow-sm group">
+        <summary class="p-5 cursor-pointer flex items-center justify-between list-none">
+          <div>
+            <div class="flex items-center gap-2">
+              <span class="font-bold text-sm text-slate-900">3. Quantitative Risk Audit &amp; 50-ETF Explorer</span>
+              <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">Method A Hard VaR · Corr ≤ 0.75</span>
+            </div>
+            <p class="text-xs text-slate-500 mt-0.5">Exact 1D 95% Historical VaR, Ex-Ante Volatility, 60d Max Correlation, LangGraph Critique loops, and all 50 ETFs.</p>
+          </div>
+          <span class="chevron text-slate-400 transition-transform">▼</span>
+        </summary>
+        <div class="px-5 pb-5 space-y-4 border-t border-slate-100 pt-4">
+          <div id="ins-risk-grid" class="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs tnum"></div>
+          <div class="pt-2 space-y-2">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="text-xs font-semibold text-slate-700">50 UCITS ETF Universe</span>
+              <input id="etf-search-input" oninput="filterUniverseTable()" type="text" placeholder="Search ticker or name..."
+                class="text-xs px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:border-belfius w-56">
+            </div>
+            <div class="overflow-x-auto max-h-72 border border-slate-200 rounded-xl">
+              <table class="w-full text-left text-xs">
+                <thead class="bg-slate-50 text-slate-500 sticky top-0 border-b border-slate-200">
+                  <tr>
+                    <th class="py-2 px-3 font-medium">Ticker</th>
+                    <th class="py-2 px-3 font-medium">Theme</th>
+                    <th class="py-2 px-3 font-medium tnum">CAGR</th>
+                    <th class="py-2 px-3 font-medium tnum">Volatility</th>
+                    <th class="py-2 px-3 font-medium tnum">Sharpe</th>
+                    <th class="py-2 px-3 font-medium tnum">6M Mom</th>
+                  </tr>
+                </thead>
+                <tbody id="ins-universe-body" class="divide-y divide-slate-100"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </details>
     </section>
-
-    <!-- ===================================================================== -->
-    <!-- TAB 5: EXECUTION BLOTTER & LEDGER -->
-    <!-- ===================================================================== -->
-    <section id="tab-ledger" class="space-y-4 hidden">
-      <!-- Active Holdings Table -->
-      <div class="bg-terminal-panel border border-terminal-border rounded overflow-hidden">
-        <div class="p-4 border-b border-terminal-border flex items-center justify-between">
-          <div class="flex items-center space-x-2">
-            <i data-lucide="briefcase" class="w-4 h-4 text-fuchsia-400"></i>
-            <h3 class="text-sm font-semibold text-white">Active Portfolio Holdings</h3>
-          </div>
-          <span class="text-xs text-terminal-textMuted tnum">Mark-to-Market Realized & Unrealized Accounting</span>
-        </div>
-        <div class="overflow-x-auto w-full">
-          <table class="w-full text-left text-xs min-w-[850px]">
-            <thead class="bg-terminal-bg border-b border-terminal-border text-terminal-textMuted uppercase text-[10px] tracking-wider">
-              <tr>
-                <th class="py-3 px-3">Ticker</th>
-                <th class="py-3 px-3 tnum">Shares Held</th>
-                <th class="py-3 px-3 tnum">Average Cost</th>
-                <th class="py-3 px-3 tnum">Current Price</th>
-                <th class="py-3 px-3 tnum">Market Value (EUR)</th>
-                <th class="py-3 px-3 tnum">Unrealized PnL</th>
-                <th class="py-3 px-3 tnum">Weight %</th>
-              </tr>
-            </thead>
-            <tbody id="ledger-positions-body" class="divide-y divide-terminal-border/60">
-              <!-- Dynamically populated -->
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      <!-- Trade History Blotter -->
-      <div class="bg-terminal-panel border border-terminal-border rounded overflow-hidden">
-        <div class="p-4 border-b border-terminal-border flex items-center justify-between">
-          <div class="flex items-center space-x-2">
-            <i data-lucide="history" class="w-4 h-4 text-amber-400"></i>
-            <h3 class="text-sm font-semibold text-white">Immutable Trade Execution Blotter</h3>
-          </div>
-          <span class="text-xs text-terminal-textMuted tnum">Zero-Fee Competition Execution Log</span>
-        </div>
-        <div class="overflow-x-auto w-full">
-          <table class="w-full text-left text-xs min-w-[850px]">
-            <thead class="bg-terminal-bg border-b border-terminal-border text-terminal-textMuted uppercase text-[10px] tracking-wider">
-              <tr>
-                <th class="py-3 px-3">Trade Date</th>
-                <th class="py-3 px-3">Ticker</th>
-                <th class="py-3 px-3">Action</th>
-                <th class="py-3 px-3 tnum">Shares</th>
-                <th class="py-3 px-3 tnum">Execution Price</th>
-                <th class="py-3 px-3 tnum">Total Amount (EUR)</th>
-                <th class="py-3 px-3 tnum">Fee (EUR)</th>
-              </tr>
-            </thead>
-            <tbody id="ledger-trades-body" class="divide-y divide-terminal-border/60">
-              <!-- Dynamically populated -->
-            </tbody>
-          </table>
-        </div>
-      </div>
-    </section>
-
   </main>
 
-  <!-- JUMP DATE MODAL -->
-  <div id="modal-jump" class="fixed inset-0 modal-backdrop z-50 flex items-center justify-center hidden p-4">
-    <div class="bg-terminal-panel border border-terminal-border rounded max-w-md w-full p-5 space-y-4 shadow-2xl">
-      <div class="flex items-center justify-between border-b border-terminal-border pb-3">
-        <div class="flex items-center space-x-2 text-white font-semibold text-sm">
-          <i data-lucide="fast-forward" class="w-4 h-4 text-belfius"></i>
-          <span>Fast-Forward Simulation</span>
-        </div>
-        <button onclick="closeJumpModal()" class="text-terminal-textMuted hover:text-white"><i data-lucide="x" class="w-4 h-4"></i></button>
-      </div>
-      <p class="text-xs text-terminal-textMuted leading-relaxed">
-        Jump directly to any future trading date up to the current real-time cutoff. All macroeconomic and technical analytics will automatically sync to Day T-1 Close.
-      </p>
+  <!-- SESSION & DEMO CONTROLS SLIDE-OVER DRAWER (Hidden from novice flow) -->
+  <div id="demo-drawer-backdrop" onclick="toggleDemoDrawer()" class="fixed inset-0 bg-slate-900/30 backdrop-blur-[1px] z-40 hidden"></div>
+  <aside id="demo-drawer" class="fixed top-0 right-0 h-full w-80 max-w-full bg-white border-l border-slate-200 shadow-2xl z-50 transform translate-x-full transition-transform duration-200 flex flex-col">
+    <div class="p-4 border-b border-slate-200 flex items-center justify-between">
+      <div class="font-bold text-sm text-slate-900">Session &amp; Demo Controls</div>
+      <button onclick="toggleDemoDrawer()" class="text-slate-400 hover:text-slate-700 text-lg leading-none">&times;</button>
+    </div>
+    <div class="p-4 space-y-4 text-xs flex-1 overflow-y-auto">
       <div class="space-y-1.5">
-        <label class="text-[11px] text-terminal-textMuted">Select Target Date:</label>
-        <select id="jump-date-select" class="w-full bg-terminal-bg text-white p-2 rounded border border-terminal-border text-xs focus:outline-none focus:border-belfius tnum">
-          <!-- Populated dynamically -->
+        <label class="font-medium text-slate-700">Operating Mode</label>
+        <select id="ctrl-sim-mode" onchange="onModeChange()" class="w-full px-3 py-2 rounded-lg border border-slate-200 bg-slate-50">
+          <option value="PRACTICE_LIVE">Competition Live Execution</option>
+          <option value="SIMULATION">Historical Simulation</option>
         </select>
       </div>
-      <div class="flex justify-end space-x-2 pt-2">
-        <button onclick="closeJumpModal()" class="px-3 py-1.5 rounded border border-terminal-border text-terminal-textMuted hover:text-white text-xs">Cancel</button>
-        <button onclick="confirmJumpDate()" class="px-4 py-1.5 rounded bg-belfius hover:bg-belfius-hover text-white text-xs font-medium">Fast-Forward</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- RESET SIMULATION MODAL -->
-  <div id="modal-reset" class="fixed inset-0 modal-backdrop z-50 flex items-center justify-center hidden p-4">
-    <div class="bg-terminal-panel border border-terminal-border rounded max-w-md w-full p-5 space-y-4 shadow-2xl">
-      <div class="flex items-center justify-between border-b border-terminal-border pb-3">
-        <div class="flex items-center space-x-2 text-rose-400 font-semibold text-sm">
-          <i data-lucide="rotate-ccw" class="w-4 h-4"></i>
-          <span>Reset Portfolio & Reinitialize</span>
-        </div>
-        <button onclick="closeResetModal()" class="text-terminal-textMuted hover:text-white"><i data-lucide="x" class="w-4 h-4"></i></button>
-      </div>
-      <p class="text-xs text-terminal-textMuted leading-relaxed">
-        This resets your portfolio back to €10,000 cash, wipes previous simulation trade records, and re-anchors to your chosen start date.
-      </p>
       <div class="space-y-1.5">
-        <label class="text-[11px] text-terminal-textMuted">Select Reinitialization Start Date:</label>
-        <select id="reset-start-date-select" class="w-full bg-terminal-bg text-white p-2 rounded border border-terminal-border text-xs focus:outline-none focus:border-belfius tnum">
-          <!-- Populated dynamically -->
-        </select>
+        <label class="font-medium text-slate-700">Trading Session Date (Day T)</label>
+        <select id="ctrl-date" onchange="onDateChange()" class="w-full px-3 py-2 rounded-lg border border-slate-200 bg-slate-50 tnum"></select>
       </div>
-      <div class="flex justify-end space-x-2 pt-2">
-        <button onclick="closeResetModal()" class="px-3 py-1.5 rounded border border-terminal-border text-terminal-textMuted hover:text-white text-xs">Cancel</button>
-        <button onclick="confirmResetSimulation()" class="px-4 py-1.5 rounded bg-rose-600 hover:bg-rose-700 text-white text-xs font-medium">Confirm Full Reset</button>
+      <div class="grid grid-cols-2 gap-2 pt-1">
+        <button onclick="refreshPricesData()" class="px-3 py-2 rounded-lg border border-slate-200 hover:bg-slate-50 font-medium text-slate-700">Refresh Prices</button>
+        <button onclick="advanceNextDay()" class="px-3 py-2 rounded-lg border border-slate-200 hover:bg-slate-50 font-medium text-slate-700">Next Session →</button>
+      </div>
+      <div class="border-t border-slate-100 pt-4 space-y-2">
+        <div class="text-[11px] font-semibold text-slate-500 uppercase">Danger Zone</div>
+        <button onclick="resetPortfolio()" class="w-full px-3 py-2 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 font-semibold">Reset Portfolio to €10,000</button>
+      </div>
+      <div class="border-t border-slate-100 pt-4 space-y-2">
+        <div class="text-[11px] font-semibold text-slate-500 uppercase">Backup View</div>
+        <a href="/legacy" class="block text-center w-full px-3 py-2 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-600 font-medium">Open Legacy Dark Terminal (/legacy)</a>
       </div>
     </div>
-  </div>
-
-  <!-- TOAST NOTIFICATION CONTAINER -->
-  <div id="toast-container" class="fixed bottom-4 right-4 z-50 flex flex-col space-y-2 pointer-events-none"></div>
-
-  <!-- JAVASCRIPT APPLICATION LOGIC -->
-  <script>
-    // Global Application State
-    const state = {
-      simMode: 'SIMULATION',
-      interactionMode: 'MANDATE',
-      currentTradingDate: '2026-11-22',
-      asOfMarketDate: '2026-11-20',
-      riskProfile: 'MODERATE',
-      nav: 10000.0,
-      cash: 10000.0,
-      cumReturn: 0.0,
-      availableDates: [],
-      orders: [],
-      adviseSlots: [
-        { ticker: 'SEMIS', action: 'BUY', weight: 18.0 },
-        { ticker: 'CYBERSEC', action: 'BUY', weight: 18.0 },
-        { ticker: 'DEFENSE', action: 'BUY', weight: 18.0 },
-        { ticker: 'GOLD', action: 'BUY', weight: 17.0 },
-        { ticker: 'EUR GOVT BOND', action: 'BUY', weight: 14.0 },
-      ],
-      positions: [],
-      tradeLog: [],
-      riskEval: null,
-      macroBriefing: null,
-      headlines: [],
-      headlineWindow: {},
-      portfolioChart: null,
-      universeStats: [],
-      metricTooltips: {}
-    };
-
-    let chartInstance = null;
-    let donutInstance = null;
-
-    // Toast Notification Utility
-    function showToast(msg, type = "info") {
-      const c = document.getElementById('toast-container');
-      const el = document.createElement('div');
-      el.className = `px-3.5 py-2.5 rounded text-xs font-medium border shadow-xl flex items-center space-x-2 pointer-events-auto transition-all transform duration-200 ${
-        type === 'success' ? 'bg-emerald-950/90 text-emerald-300 border-emerald-600' :
-        type === 'error' ? 'bg-rose-950/90 text-rose-300 border-rose-600' :
-        'bg-terminal-panel text-white border-terminal-border'
-      }`;
-      el.innerHTML = `
-        <i data-lucide="${type === 'success' ? 'check-circle' : type === 'error' ? 'alert-triangle' : 'info'}" class="w-4 h-4 flex-shrink-0"></i>
-        <span>${msg}</span>
-      `;
-      c.appendChild(el);
-      try { lucide.createIcons({ root: el }); } catch (e) {}
-      setTimeout(() => {
-        el.style.opacity = '0';
-        setTimeout(() => el.remove(), 250);
-      }, 4000);
-    }
-
-    // Blocking Loading Overlay Helpers
-    function showLoadingOverlay(title = "Processing Execution", message = "Synchronizing multi-agent network and updating telemetry...") {
-      const overlay = document.getElementById('global-loading-overlay');
-      if (!overlay) return;
-      const titleElem = document.getElementById('loading-overlay-title');
-      const msgElem = document.getElementById('loading-overlay-msg');
-      if (titleElem) titleElem.textContent = title;
-      if (msgElem) msgElem.textContent = message;
-      overlay.classList.remove('hidden');
-    }
-
-    function hideLoadingOverlay() {
-      const overlay = document.getElementById('global-loading-overlay');
-      if (overlay) overlay.classList.add('hidden');
-    }
-
-    // App Initialization
-    window.addEventListener('DOMContentLoaded', async () => {
-      try { lucide.createIcons(); } catch (e) {}
-      try {
-        await loadUniverseStats();
-        await fetchSimulationState();
-        await runRebalance(false);
-      } catch (err) {
-        console.error("Initialization error:", err);
-        showToast("Initialization error: " + err.message, "error");
-      }
-    });
-
-    // 1. Fetch Session Telemetry from Backend
-    async function fetchSimulationState() {
-      try {
-        const res = await fetch('/api/simulation/state');
-        if (!res.ok) throw new Error("HTTP " + res.status);
-        const data = await res.json();
-
-        state.simMode = data.mode || 'SIMULATION';
-        state.interactionMode = data.interaction_mode || 'MANDATE';
-        state.currentTradingDate = data.current_trading_date;
-        state.asOfMarketDate = data.as_of_market_date;
-        state.nav = data.portfolio_nav;
-        state.cash = data.cash_balance;
-        state.cumReturn = data.cumulative_return_pct;
-        state.availableDates = data.available_dates || [];
-        state.positions = data.positions || [];
-        state.tradeLog = data.trade_log || [];
-
-        // Sync selectors
-        document.getElementById('sim-mode-select').value = state.simMode;
-        document.getElementById('interaction-mode-select').value = state.interactionMode;
-
-        // Populate Date Select
-        const dateSelect = document.getElementById('date-select');
-        dateSelect.innerHTML = '';
-        state.availableDates.forEach((d) => {
-          const opt = document.createElement('option');
-          opt.value = d;
-          opt.textContent = d;
-          if (d === state.currentTradingDate) opt.selected = true;
-          dateSelect.appendChild(opt);
-        });
-
-        updateNoticeBanners();
-        updateKpis();
-        renderOrders();
-        renderLedgerTables();
-      } catch (err) {
-        showToast("Telemetry fetch failed: " + err.message, "error");
-      }
-    }
-
-    function updateNoticeBanners() {
-      document.getElementById('banner-t-date').textContent = state.currentTradingDate;
-      document.getElementById('banner-asof-date').textContent = state.asOfMarketDate;
-      document.getElementById('banner-sync-freq').textContent = state.simMode === 'PRACTICE_LIVE' ? 'Hourly (0:00 - 23:00 CET)' : 'Daily (0:00 CET)';
-      
-      const tabTitle = document.getElementById('tab-title-orders');
-      if (tabTitle) {
-        tabTitle.textContent = state.interactionMode === 'MANDATE' ? 'Order Blotter (Autonomous Mandate)' : 'Order Blotter (Advisory Copilot)';
-      }
-    }
-
-    function updateKpis() {
-      document.getElementById('kpi-nav').textContent = `€${state.nav.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}`;
-      state.cumReturn = state.nav > 0 ? ((state.nav - 10000.0) / 10000.0) * 100 : 0.0;
-      const retElem = document.getElementById('kpi-return');
-      retElem.textContent = `${state.cumReturn >= 0 ? '+' : ''}${state.cumReturn.toFixed(2)}%`;
-      retElem.className = state.cumReturn >= 0 ? "text-2xl font-light tnum text-emerald-400" : "text-2xl font-light tnum text-rose-400";
-      
-      const cashPct = state.nav > 0 ? ((state.cash / state.nav) * 100).toFixed(1) : "100.0";
-      document.getElementById('kpi-cash').innerHTML = `€${state.cash.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})} <span class="text-xs text-rebel-lilac font-normal">(${cashPct}%)</span>`;
-    }
-
-    // 2. Run Multi-Agent Rebalance (Mandate vs Advise)
-    async function runRebalance(showOverlay = false) {
-      if (showOverlay) {
-        showLoadingOverlay("Calculating Multi-Agent Signals", "Running Random Forest ML, central bank analysis, and risk verification...");
-      }
-      const icon = document.getElementById('rebalance-icon');
-      const btn = document.getElementById('btn-rebalance');
-      if (icon) icon.classList.add('animate-spin');
-      if (btn) btn.disabled = true;
-
-      try {
-        state.currentTradingDate = document.getElementById('date-select').value;
-        state.riskProfile = document.getElementById('risk-select').value;
-
-        const payload = {
-          trading_date: state.currentTradingDate,
-          risk_profile: state.riskProfile,
-          mode: state.interactionMode
-        };
-
-        if (state.interactionMode === 'ADVISE') {
-          payload.custom_orders = state.adviseSlots.map(s => ({
-            ticker: s.ticker,
-            action: s.action || 'BUY',
-            target_weight_pct: parseFloat(s.weight)
-          }));
-        }
-
-        const res = await fetch('/api/rebalance', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload)
-        });
-
-        if (!res.ok) {
-          const errText = await res.text();
-          throw new Error(errText || "HTTP " + res.status);
-        }
-
-        const data = await res.json();
-        state.orders = data.orders || [];
-        state.riskEval = data.risk_evaluation;
-        state.macroBriefing = data.macro_briefing;
-        state.headlines = data.headlines || [];
-        state.headlineWindow = data.headline_window;
-        state.portfolioChart = data.portfolio_chart;
-        state.asOfMarketDate = data.as_of_date;
-
-        updateNoticeBanners();
-        renderOrders();
-        renderRiskEvaluation();
-        renderMacroBriefing();
-        renderHeadlines();
-        renderPortfolioChart();
-        renderAllocationDonut();
-
-        showToast(`Multi-Agent allocation refreshed for session ${state.currentTradingDate} (Close T-1: ${state.asOfMarketDate})`, 'success');
-      } catch (err) {
-        showToast("Allocation failed: " + err.message, "error");
-      } finally {
-        if (icon) icon.classList.remove('animate-spin');
-        if (btn) btn.disabled = false;
-        if (showOverlay) hideLoadingOverlay();
-      }
-    }
-
-    // 3. Render Orders (Mandate vs Advise Layout)
-    function renderOrders() {
-      const mandateContainer = document.getElementById('mandate-orders-container');
-      const adviseContainer = document.getElementById('advise-orders-container');
-
-      if (state.interactionMode === 'MANDATE') {
-        mandateContainer.classList.remove('hidden');
-        adviseContainer.classList.add('hidden');
-        renderMandateOrdersTable();
-      } else {
-        mandateContainer.classList.add('hidden');
-        adviseContainer.classList.remove('hidden');
-        renderAdviseCards();
-      }
-    }
-
-    function renderMandateOrdersTable() {
-      const tbody = document.getElementById('orders-table-body');
-      tbody.innerHTML = '';
-
-      state.orders.forEach((o) => {
-        const tr = document.createElement('tr');
-        tr.className = "hover:bg-terminal-panelHover transition border-b border-terminal-border/40 align-top";
-
-        // Sparkline SVG
-        let sparklineSvg = '';
-        if (o.price_history_30d && o.price_history_30d.length > 1) {
-          const prices = o.price_history_30d.map(p => p.price);
-          const minP = Math.min(...prices);
-          const maxP = Math.max(...prices);
-          const range = Math.max(0.0001, maxP - minP);
-          const w = 65, h = 20;
-          const points = prices.map((p, i) => {
-            const x = (i / (prices.length - 1)) * w;
-            const y = h - ((p - minP) / range) * (h - 4) - 2;
-            return `${x.toFixed(1)},${y.toFixed(1)}`;
-          }).join(' ');
-          const stroke = o.change_30d_pct >= 0 ? '#10B981' : '#F43F5E';
-          sparklineSvg = `<svg width="${w}" height="${h}" class="inline-block"><polyline fill="none" stroke="${stroke}" stroke-width="1.5" stroke-linecap="round" points="${points}" /></svg>`;
-        }
-
-        const chgClass = o.change_30d_pct >= 0 ? "text-emerald-400" : "text-rose-400";
-        const chgSign = o.change_30d_pct >= 0 ? "+" : "";
-        const actionClass = o.action === 'SELL' ? "text-rose-400 bg-rose-950/60 border border-rose-800" : "text-emerald-400 bg-emerald-950/60 border border-emerald-800";
-        const isDist = (o.distribution_policy || 'ACC').toUpperCase() === 'DIST';
-        const distBadge = isDist
-          ? `<span title="${(o.ex_dividend_advisory || 'Distributing ETF: dividends are not credited to cash in QDC (FAQ Q11).').replace(/"/g, '&quot;')}" class="ml-1.5 px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-950/80 text-amber-300 border border-amber-600/70 cursor-help">${o.ex_dividend_risk === 'HIGH_DEC_RISK' ? 'DIST · DEC EX-DIV!' : 'DIST · EX-DIV'}</span>`
-          : '';
-        const unitsDisplay = o.fractional_units ? `<div class="text-[10px] text-terminal-textMuted tnum">${Number(o.fractional_units).toFixed(4)} units</div>` : '';
-
-        tr.innerHTML = `
-          <td class="py-3 px-3 whitespace-nowrap">
-            <span class="px-2 py-0.5 rounded text-[10px] font-bold ${actionClass}">${o.action}</span>
-          </td>
-          <td class="py-3 px-3 font-mono font-medium text-white whitespace-nowrap">${o.ticker}${distBadge}</td>
-          <td class="py-3 px-3">
-            <div class="text-white font-medium">${o.full_name}</div>
-            <div class="text-[10px] text-terminal-textMuted tnum">${o.isin}${o.exchange ? ' · ' + o.exchange : ''}</div>
-          </td>
-          <td class="py-3 px-3 text-terminal-textMuted whitespace-nowrap">${o.theme}</td>
-          <td class="py-3 px-3 tnum font-semibold text-white whitespace-nowrap">${o.target_weight_pct.toFixed(1)}%</td>
-          <td class="py-3 px-3 tnum font-medium text-white whitespace-nowrap">
-            <div>€${o.target_amount_eur.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}</div>
-            ${unitsDisplay}
-          </td>
-          <td class="py-3 px-3 tnum text-terminal-textMuted whitespace-nowrap">€${o.limit_price_eur.toFixed(4)}</td>
-          <td class="py-3 px-3 tnum font-semibold text-rebel-lilac whitespace-nowrap">${(o.conviction_score * 100).toFixed(1)}%</td>
-          <td class="py-3 px-3 whitespace-nowrap">
-            <div class="flex items-center space-x-2">
-              ${sparklineSvg}
-              <span class="${chgClass} font-medium tnum text-[11px]">${chgSign}${o.change_30d_pct.toFixed(2)}%</span>
-            </div>
-          </td>
-          <td class="py-3 px-3 text-terminal-textMuted leading-relaxed">
-            <div class="text-[11px] text-terminal-textHigh">${o.thesis_memo}</div>
-          </td>
-        `;
-        tbody.appendChild(tr);
-      });
-    }
-
-    // 4. Render Advise Mode (5 Interactive Cards with BUY / SELL Toggle)
-    async function renderAdviseCards() {
-      const grid = document.getElementById('advise-cards-grid');
-      grid.innerHTML = '';
-
-      let totalBuyWeight = 0;
-      state.adviseSlots.forEach((slot, idx) => {
-        if (!slot.action) slot.action = 'BUY';
-        if (slot.action === 'BUY') {
-          totalBuyWeight += parseFloat(slot.weight);
-        }
-
-        const card = document.createElement('div');
-        card.className = "bg-terminal-bg border border-terminal-border rounded p-3.5 space-y-3";
-        card.id = `advise-card-${idx}`;
-
-        // Build ETF Options
-        let etfOptions = '';
-        state.universeStats.forEach(e => {
-          const sel = e.ticker === slot.ticker ? 'selected' : '';
-          etfOptions += `<option value="${e.ticker}" ${sel}>${e.ticker} &bull; ${e.full_name} (${e.theme})</option>`;
-        });
-
-        const isBuy = slot.action === 'BUY';
-
-        card.innerHTML = `
-          <div class="flex flex-wrap items-center justify-between gap-2 border-b border-terminal-border/50 pb-2">
-            <div class="flex items-center space-x-3">
-              <span class="w-5 h-5 rounded-full bg-belfius/20 border border-belfius text-belfius flex items-center justify-center font-bold text-xs">${idx + 1}</span>
-              <span class="text-xs font-semibold text-white">Order Slot #${idx + 1}</span>
-
-              <!-- Action Toggle: BUY or SELL -->
-              <div class="inline-flex rounded border border-terminal-border bg-terminal-panel p-0.5 text-xs">
-                <button type="button" onclick="onAdviseActionChanged(${idx}, 'BUY')" class="px-2.5 py-0.5 rounded text-[11px] font-bold transition ${isBuy ? 'bg-emerald-600 text-white shadow' : 'text-terminal-textMuted hover:text-white'}">BUY</button>
-                <button type="button" onclick="onAdviseActionChanged(${idx}, 'SELL')" class="px-2.5 py-0.5 rounded text-[11px] font-bold transition ${!isBuy ? 'bg-rose-600 text-white shadow' : 'text-terminal-textMuted hover:text-white'}">SELL</button>
-              </div>
-            </div>
-
-            <div class="flex items-center space-x-3 text-xs tnum">
-              <div>Execution Price: <strong class="text-white" id="advise-price-${idx}">€...</strong></div>
-              <div>Theme: <span class="px-2 py-0.5 rounded bg-terminal-panel border border-terminal-border text-terminal-textMuted" id="advise-theme-${idx}">...</span></div>
-            </div>
-          </div>
-
-          <div class="grid grid-cols-1 md:grid-cols-3 gap-3 items-center">
-            <!-- Dropdown 50 ETFs -->
-            <div class="space-y-1">
-              <label class="text-[11px] text-terminal-textMuted">Select ETF Asset:</label>
-              <select onchange="onAdviseTickerChanged(${idx}, this.value)" class="w-full bg-terminal-panel text-white p-2 rounded border border-terminal-border text-xs focus:outline-none focus:border-belfius">
-                ${etfOptions}
-              </select>
-            </div>
-
-            <!-- Weight Slider -->
-            <div class="space-y-1 md:col-span-2">
-              <div class="flex items-center justify-between text-xs tnum">
-                <span class="text-terminal-textMuted">${isBuy ? 'Target Weight:' : 'Liquidation Weight:'} <strong class="text-white" id="advise-weight-val-${idx}">${slot.weight.toFixed(1)}%</strong></span>
-                <span class="text-terminal-textMuted">${isBuy ? 'Projected Allocation:' : 'Estimated Proceeds:'} <strong class="${isBuy ? 'text-emerald-400' : 'text-rose-400'}" id="advise-eur-val-${idx}">€...</strong></span>
-              </div>
-              <input type="range" min="0" max="20" step="0.5" value="${slot.weight}" oninput="onAdviseWeightChanged(${idx}, this.value)" class="w-full cursor-pointer h-1.5 bg-terminal-border rounded">
-            </div>
-          </div>
-
-          <!-- AI Mini-Thesis Box -->
-          <div class="bg-terminal-panel p-2.5 rounded border border-terminal-border/60 text-xs space-y-1">
-            <div class="flex items-center space-x-1.5 text-rebel-lilac font-medium text-[11px]">
-              <i data-lucide="sparkles" class="w-3.5 h-3.5 text-rebel-lilac"></i>
-              <span>AI Advisory Mini-Thesis (85% Technical ML &bull; 15% Macro Sentiment):</span>
-            </div>
-            <div class="text-terminal-textHigh leading-relaxed font-light text-[11px]" id="advise-thesis-${idx}">
-              Generating institutional signal analysis...
-            </div>
-          </div>
-        `;
-        grid.appendChild(card);
-        fetchAdviseThesisForSlot(idx, slot.ticker, slot.action);
-      });
-
-      updateAdviseBudget(totalBuyWeight);
-      lucide.createIcons();
-    }
-
-    async function fetchAdviseThesisForSlot(slotIdx, ticker, action = 'BUY') {
-      try {
-        const res = await fetch(`/api/etf/advise-thesis?ticker=${ticker}&trading_date=${state.currentTradingDate}&action=${action}`);
-        if (!res.ok) return;
-        const data = await res.json();
-
-        const priceElem = document.getElementById(`advise-price-${slotIdx}`);
-        const themeElem = document.getElementById(`advise-theme-${slotIdx}`);
-        const thesisElem = document.getElementById(`advise-thesis-${slotIdx}`);
-        const eurElem = document.getElementById(`advise-eur-val-${slotIdx}`);
-
-        if (priceElem) priceElem.textContent = `€${data.prev_close_price.toFixed(4)}`;
-        if (themeElem) themeElem.textContent = data.theme;
-        if (thesisElem) thesisElem.textContent = data.executive_mini_thesis;
-
-        const w = state.adviseSlots[slotIdx].weight;
-        const eurAmt = (state.nav * (w / 100.0)).toFixed(2);
-        if (eurElem) eurElem.textContent = `€${parseFloat(eurAmt).toLocaleString()}`;
-      } catch (e) {}
-    }
-
-    function onAdviseActionChanged(slotIdx, newAction) {
-      state.adviseSlots[slotIdx].action = newAction;
-      renderAdviseCards();
-    }
-
-    function onAdviseTickerChanged(slotIdx, newTicker) {
-      state.adviseSlots[slotIdx].ticker = newTicker;
-      fetchAdviseThesisForSlot(slotIdx, newTicker, state.adviseSlots[slotIdx].action);
-    }
-
-    function onAdviseWeightChanged(slotIdx, newWeight) {
-      state.adviseSlots[slotIdx].weight = parseFloat(newWeight);
-      document.getElementById(`advise-weight-val-${slotIdx}`).textContent = `${parseFloat(newWeight).toFixed(1)}%`;
-      const eurAmt = (state.nav * (parseFloat(newWeight) / 100.0)).toFixed(2);
-      document.getElementById(`advise-eur-val-${slotIdx}`).textContent = `€${parseFloat(eurAmt).toLocaleString()}`;
-
-      let totalBuy = 0;
-      state.adviseSlots.forEach(s => {
-        if (s.action === 'BUY') totalBuy += s.weight;
-      });
-      updateAdviseBudget(totalBuy);
-    }
-
-    function updateAdviseBudget(totalWeight) {
-      const totalElem = document.getElementById('advise-total-weight');
-      const cashElem = document.getElementById('advise-cash-weight');
-      const statusElem = document.getElementById('advise-budget-status');
-
-      if (!totalElem) return;
-      totalElem.textContent = `${totalWeight.toFixed(1)}%`;
-      const cash = Math.max(0, 100.0 - totalWeight);
-      cashElem.textContent = `${cash.toFixed(1)}%`;
-
-      if (totalWeight > 88.0) {
-        statusElem.textContent = "Breach: Cash Reserve < 12.0% minimum threshold";
-        statusElem.className = "text-rose-400 font-medium";
-      } else {
-        statusElem.textContent = "Compliant with Risk Rules";
-        statusElem.className = "text-emerald-400 font-medium";
-      }
-    }
-
-    async function submitAdviseOrders() {
-      showLoadingOverlay("Auditing Custom Orders", "Verifying MiFID II compliance and updating portfolio...");
-      try {
-        await runRebalance();
-        showToast("Custom orders audited and compliant!", "success");
-      } finally {
-        hideLoadingOverlay();
-      }
-    }
-
-    function switchToAdviseMode() {
-      state.interactionMode = 'ADVISE';
-      document.getElementById('interaction-mode-select').value = 'ADVISE';
-      updateNoticeBanners();
-      renderOrders();
-      showToast("Switched to Advisory Copilot. Customize your 5 orders.", "info");
-    }
-
-    function switchToMandateMode() {
-      state.interactionMode = 'MANDATE';
-      document.getElementById('interaction-mode-select').value = 'MANDATE';
-      updateNoticeBanners();
-      runRebalance();
-      showToast("Switched to Autonomous Mandate.", "info");
-    }
-
-    // 5. Execute Orders
-    async function executeOrders() {
-      showLoadingOverlay("Executing Orders", "Submitting orders to ledger at previous close prices and calculating portfolio impact...");
-      const btn = document.getElementById('btn-execute');
-      if (btn) btn.disabled = true;
-
-      try {
-        const autoStep = document.getElementById('check-auto-step').checked;
-        const res = await fetch('/api/execute', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            trading_date: state.currentTradingDate,
-            orders: state.orders,
-            risk_profile: state.riskProfile,
-            auto_step: autoStep
-          })
-        });
-
-        if (!res.ok) throw new Error("HTTP " + res.status);
-        const data = await res.json();
-
-        state.nav = data.nav;
-        state.cash = data.cash_balance;
-        state.cumReturn = data.cumulative_return_pct;
-        state.positions = data.positions || [];
-        state.tradeLog = data.trade_log || [];
-        state.currentTradingDate = data.current_trading_date;
-        state.asOfMarketDate = data.as_of_market_date;
-
-        updateKpis();
-        updateNoticeBanners();
-        renderLedgerTables();
-        renderAllocationDonut();
-
-        if (data.stepped_next_day) {
-          document.getElementById('date-select').value = state.currentTradingDate;
-          await runRebalance();
-          showToast(data.message, "success");
-        } else {
-          showToast(data.message, "success");
-        }
-      } catch (err) {
-        showToast("Execution error: " + err.message, "error");
-      } finally {
-        if (btn) btn.disabled = false;
-        hideLoadingOverlay();
-      }
-    }
-
-    // 6. Time-Stepping Controls (Next Session & Jump)
-    async function stepNextDay() {
-      showLoadingOverlay("Advancing Trading Session", "Rolling forward session date and updating mark-to-market prices...");
-      try {
-        const res = await fetch('/api/simulation/step', { method: 'POST' });
-        if (!res.ok) throw new Error("HTTP " + res.status);
-        const data = await res.json();
-
-        state.currentTradingDate = data.current_trading_date;
-        state.asOfMarketDate = data.as_of_market_date;
-        state.nav = data.portfolio_nav;
-        state.cash = data.cash_balance;
-        state.positions = data.positions || [];
-        state.tradeLog = data.trade_log || [];
-
-        document.getElementById('date-select').value = state.currentTradingDate;
-        updateNoticeBanners();
-        updateKpis();
-        renderLedgerTables();
-        await runRebalance();
-
-        showToast(`Advanced to session: ${state.currentTradingDate}`, "info");
-      } catch (err) {
-        showToast("Session advance error: " + err.message, "error");
-      } finally {
-        hideLoadingOverlay();
-      }
-    }
-
-    function openJumpModal() {
-      const select = document.getElementById('jump-date-select');
-      select.innerHTML = '';
-      const currIdx = state.availableDates.indexOf(state.currentTradingDate);
-      const futureDates = state.availableDates.slice(0, currIdx);
-      if (futureDates.length === 0) {
-        showToast("Already at latest real-time session.", "info");
-        return;
-      }
-      futureDates.forEach(d => {
-        const opt = document.createElement('option');
-        opt.value = d;
-        opt.textContent = d;
-        select.appendChild(opt);
-      });
-      document.getElementById('modal-jump').classList.remove('hidden');
-    }
-
-    function closeJumpModal() {
-      document.getElementById('modal-jump').classList.add('hidden');
-    }
-
-    async function confirmJumpDate() {
-      const target = document.getElementById('jump-date-select').value;
-      closeJumpModal();
-      showLoadingOverlay("Fast-Forwarding", `Synchronizing models to ${target}...`);
-      try {
-        const res = await fetch('/api/simulation/jump', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ target_date: target })
-        });
-        if (!res.ok) throw new Error("HTTP " + res.status);
-        const data = await res.json();
-
-        state.currentTradingDate = data.current_trading_date;
-        state.asOfMarketDate = data.as_of_market_date;
-        state.nav = data.portfolio_nav;
-        state.cash = data.cash_balance;
-        document.getElementById('date-select').value = state.currentTradingDate;
-
-        updateNoticeBanners();
-        updateKpis();
-        renderLedgerTables();
-        await runRebalance();
-        showToast(`Fast-forwarded to ${state.currentTradingDate}`, "success");
-      } catch (err) {
-        showToast("Jump failed: " + err.message, "error");
-      } finally {
-        hideLoadingOverlay();
-      }
-    }
-
-    function openResetModal() {
-      const select = document.getElementById('reset-start-date-select');
-      select.innerHTML = '';
-      state.availableDates.forEach(d => {
-        const opt = document.createElement('option');
-        opt.value = d;
-        opt.textContent = d;
-        select.appendChild(opt);
-      });
-      document.getElementById('modal-reset').classList.remove('hidden');
-    }
-
-    function closeResetModal() {
-      document.getElementById('modal-reset').classList.add('hidden');
-    }
-
-    async function confirmResetSimulation() {
-      const startDt = document.getElementById('reset-start-date-select').value;
-      closeResetModal();
-      showLoadingOverlay("Resetting Portfolio", "Reinitializing capital to €10,000 cash and wiping blotters...");
-      try {
-        const res = await fetch('/api/simulation/init', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            start_date: startDt,
-            mode: state.simMode,
-            risk_profile: state.riskProfile
-          })
-        });
-        if (!res.ok) throw new Error("HTTP " + res.status);
-        const data = await res.json();
-
-        state.currentTradingDate = data.current_trading_date;
-        state.asOfMarketDate = data.as_of_market_date;
-        state.nav = 10000.0;
-        state.cash = 10000.0;
-        state.cumReturn = 0.0;
-        state.positions = [];
-        state.tradeLog = [];
-
-        document.getElementById('date-select').value = state.currentTradingDate;
-        updateNoticeBanners();
-        updateKpis();
-        renderLedgerTables();
-        await runRebalance();
-        showToast("Portfolio reset to initial €10,000 cash!", "success");
-      } catch (err) {
-        showToast("Reset failed: " + err.message, "error");
-      } finally {
-        hideLoadingOverlay();
-      }
-    }
-
-    // 7. Load & Render ETF Universe Statistics (Tab 2)
-    async function loadUniverseStats() {
-      try {
-        const res = await fetch(`/api/etf/universe-stats?as_of_date=${state.asOfMarketDate}`);
-        if (!res.ok) return;
-        const data = await res.json();
-
-        state.universeStats = data.statistics || [];
-        state.metricTooltips = data.tooltips || {};
-
-        document.getElementById('stats-last-updated').textContent = data.last_updated_cet || '0:00 CET';
-
-        // Populate Theme Filter options
-        const themeSelect = document.getElementById('stats-theme-filter');
-        themeSelect.innerHTML = '<option value="ALL">All Themes (50 ETFs)</option>';
-        const themes = [...new Set(state.universeStats.map(e => e.theme))].sort();
-        themes.forEach(t => {
-          const opt = document.createElement('option');
-          opt.value = t;
-          opt.textContent = t;
-          themeSelect.appendChild(opt);
-        });
-
-        renderStatsTable(state.universeStats);
-      } catch (e) {}
-    }
-
-    function renderStatsTable(list) {
-      const tbody = document.getElementById('etf-stats-table-body');
-      tbody.innerHTML = '';
-
-      list.forEach(e => {
-        const tr = document.createElement('tr');
-        tr.className = "hover:bg-terminal-panelHover transition border-b border-terminal-border/40";
-
-        const retClass = e.return_pa_pct >= 0 ? "text-emerald-400" : "text-rose-400";
-        const momClass = e.momentum_6m_pct >= 0 ? "text-emerald-400" : "text-rose-400";
-        const chgClass = e.change_30d_pct >= 0 ? "text-emerald-400" : "text-rose-400";
-
-        tr.innerHTML = `
-          <td class="py-2.5 px-3 font-mono font-medium text-white">${e.ticker}</td>
-          <td class="py-2.5 px-3">
-            <div class="text-white font-medium">${e.full_name}</div>
-            <div class="text-[10px] text-terminal-textMuted tnum">${e.isin}</div>
-          </td>
-          <td class="py-2.5 px-3 text-terminal-textMuted whitespace-nowrap">${e.theme}</td>
-          <td class="py-2.5 px-3 tnum text-white">€${e.latest_close_price.toFixed(4)}</td>
-          <td class="py-2.5 px-3 tnum font-semibold ${retClass}">${e.return_pa_pct >= 0 ? '+' : ''}${e.return_pa_pct.toFixed(2)}%</td>
-          <td class="py-2.5 px-3 tnum ${chgClass}">${e.change_30d_pct >= 0 ? '+' : ''}${e.change_30d_pct.toFixed(2)}%</td>
-          <td class="py-2.5 px-3 tnum text-amber-300">${e.volatility_pa_pct.toFixed(2)}%</td>
-          <td class="py-2.5 px-3 tnum text-rose-400">${e.max_drawdown_pct.toFixed(2)}%</td>
-          <td class="py-2.5 px-3 tnum font-medium text-rebel-lilac">${e.sharpe_ratio.toFixed(2)}</td>
-          <td class="py-2.5 px-3 tnum font-semibold ${momClass}">${e.momentum_6m_pct >= 0 ? '+' : ''}${e.momentum_6m_pct.toFixed(2)}%</td>
-        `;
-        tbody.appendChild(tr);
-      });
-    }
-
-    function filterStatsTable() {
-      const q = document.getElementById('stats-search').value.toLowerCase();
-      const theme = document.getElementById('stats-theme-filter').value;
-
-      const filtered = state.universeStats.filter(e => {
-        const matchQ = e.ticker.toLowerCase().includes(q) || e.full_name.toLowerCase().includes(q);
-        const matchT = (theme === 'ALL' || e.theme === theme);
-        return matchQ && matchT;
-      });
-      renderStatsTable(filtered);
-    }
-
-    // 8. Render Risk Audit, Macro Briefing & Headlines
-    function renderRiskEvaluation() {
-      const re = state.riskEval;
-      if (!re) return;
-
-      const gateElem = document.getElementById('kpi-gate');
-      const gateIcon = document.getElementById('kpi-gate-icon');
-      const alertContainer = document.getElementById('risk-alert-container');
-      const alertList = document.getElementById('risk-alert-list');
-
-      document.getElementById('kpi-var').textContent = `${re.var_95_daily_pct.toFixed(2)}%`;
-
-      const memos = re.critique_memos || [];
-      if (re.passed) {
-        gateElem.textContent = "PASSED";
-        gateElem.className = 'text-2xl font-light text-emerald-400';
-        gateIcon.className = 'w-3.5 h-3.5 text-emerald-400';
-        document.getElementById('kpi-gate-sub').textContent = memos.length > 0
-          ? `0 Breaches · ${memos.length} Advisory Note(s)`
-          : "0 Breaches Detected";
-      } else {
-        gateElem.textContent = "WARNING";
-        gateElem.className = 'text-2xl font-light text-amber-400';
-        gateIcon.className = 'w-3.5 h-3.5 text-amber-400';
-        document.getElementById('kpi-gate-sub').textContent = `${memos.length} Advisory Alerts`;
-      }
-
-      if (memos.length > 0) {
-        alertContainer.classList.remove('hidden');
-        alertList.innerHTML = '';
-        memos.forEach(m => {
-          const li = document.createElement('li');
-          li.textContent = m;
-          alertList.appendChild(li);
-        });
-      } else {
-        alertContainer.classList.add('hidden');
-      }
-    }
-
-    function renderMacroBriefing() {
-      const mb = state.macroBriefing;
-      if (!mb) return;
-
-      document.getElementById('macro-memo-text').textContent = mb.executive_summary || '';
-
-      const sectorsGrid = document.getElementById('central-bank-sectors-grid');
-      sectorsGrid.innerHTML = '';
-
-      const sectors = mb.central_bank_sectors || {
-        "Interest Rates & Inflation": "Fed & ECB maintain restrictive bias; core services disinflation remains gradual.",
-        "Corporate Growth & Credit": "Eurozone corporate credit conditions remain stable with moderate bank lending spreads.",
-        "Energy & Green Transition": "Comfortable European natural gas inventories provide structural mitigation against winter shocks.",
-        "Trade, FX & Global Spreads": "Transatlantic policy spread anchors EUR/USD within competitive industrial corridor."
-      };
-
-      for (const [title, desc] of Object.entries(sectors)) {
-        const card = document.createElement('div');
-        card.className = "bg-terminal-bg p-3 rounded border border-terminal-border space-y-1.5";
-        card.innerHTML = `
-          <div class="text-[11px] font-semibold text-rebel-lilac flex items-center space-x-1">
-            <span class="w-1.5 h-1.5 rounded-full bg-cyan-400"></span>
-            <span>${title}</span>
-          </div>
-          <p class="text-[11px] text-terminal-textMuted leading-relaxed">${desc}</p>
-        `;
-        sectorsGrid.appendChild(card);
-      }
-    }
-
-    function renderHeadlines() {
-      const tbody = document.getElementById('news-table-body');
-      if (!tbody) return;
-      tbody.innerHTML = '';
-
-      document.getElementById('news-total-count').textContent = state.headlines.length;
-      document.getElementById('news-window-range').textContent = (state.headlineWindow && state.headlineWindow.date_range) || 'Trailing 5 Days';
-
-      const visible = state.headlines.slice(0, 40);
-      visible.forEach(h => {
-        const tr = document.createElement('tr');
-        tr.className = "hover:bg-terminal-panelHover transition border-b border-terminal-border/40";
-
-        const badgeClass = h.sentiment === 'POSITIVE' ? 'bg-emerald-950 text-emerald-400 border-emerald-800' :
-                           h.sentiment === 'NEGATIVE' ? 'bg-rose-950 text-rose-400 border-rose-800' :
-                           'bg-slate-900 text-slate-300 border-slate-700';
-
-        tr.innerHTML = `
-          <td class="py-2.5 px-3 tnum text-terminal-textMuted whitespace-nowrap">${h.date}</td>
-          <td class="py-2.5 px-3">
-            <span class="px-2 py-0.5 rounded text-[10px] bg-terminal-panel border border-terminal-border text-terminal-textHigh whitespace-nowrap">${h.category_theme}</span>
-          </td>
-          <td class="py-2.5 px-3 tnum whitespace-nowrap">
-            <span class="px-2 py-0.5 rounded text-[10px] border font-medium ${badgeClass}">${h.sentiment} (${h.score > 0 ? '+' : ''}${h.score.toFixed(2)})</span>
-          </td>
-          <td class="py-2.5 px-3 text-white font-medium">${h.title}</td>
-          <td class="py-2.5 px-3 whitespace-nowrap">
-            <a href="${h.article_url}" target="_blank" rel="noopener noreferrer" class="text-rebel-lilac hover:text-white hover:underline flex items-center space-x-1.5 group">
-              <span>${h.source}</span>
-              <svg class="w-3 h-3 text-terminal-textMuted group-hover:text-white" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"/></svg>
-            </a>
-          </td>
-        `;
-        tbody.appendChild(tr);
-      });
-    }
-
-    // 9. Render Ledger Positions & Trade Blotter
-    function renderLedgerTables() {
-      // Positions
-      const posBody = document.getElementById('ledger-positions-body');
-      if (posBody) {
-        posBody.innerHTML = '';
-        if (state.positions.length === 0) {
-          posBody.innerHTML = '<tr><td colspan="7" class="py-4 text-center text-terminal-textMuted">Portfolio currently holds 100% Cash (€10,000.00). No active equity positions.</td></tr>';
-        } else {
-          state.positions.forEach(p => {
-            const tr = document.createElement('tr');
-            tr.className = "hover:bg-terminal-panelHover transition border-b border-terminal-border/40";
-            const pnlClass = p.unrealized_pnl >= 0 ? "text-emerald-400" : "text-rose-400";
-            tr.innerHTML = `
-              <td class="py-2.5 px-3 font-mono font-medium text-white">${p.ticker}</td>
-              <td class="py-2.5 px-3 tnum text-white">${p.shares.toFixed(4)}</td>
-              <td class="py-2.5 px-3 tnum text-terminal-textMuted">€${p.avg_entry_price.toFixed(4)}</td>
-              <td class="py-2.5 px-3 tnum text-white">€${p.current_price.toFixed(4)}</td>
-              <td class="py-2.5 px-3 tnum text-white font-medium">€${p.market_value.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}</td>
-              <td class="py-2.5 px-3 tnum font-semibold ${pnlClass}">${p.unrealized_pnl >= 0 ? '+' : ''}€${p.unrealized_pnl.toFixed(2)} (${p.unrealized_pnl_pct >= 0 ? '+' : ''}${p.unrealized_pnl_pct.toFixed(2)}%)</td>
-              <td class="py-2.5 px-3 tnum font-medium text-rebel-lilac">${p.weight_pct.toFixed(2)}%</td>
-            `;
-            posBody.appendChild(tr);
-          });
-        }
-      }
-
-      // Trades
-      const tradeBody = document.getElementById('ledger-trades-body');
-      if (tradeBody) {
-        tradeBody.innerHTML = '';
-        if (state.tradeLog.length === 0) {
-          tradeBody.innerHTML = '<tr><td colspan="7" class="py-4 text-center text-terminal-textMuted">No historical executions recorded yet. Execute orders to log trades.</td></tr>';
-        } else {
-          state.tradeLog.forEach(t => {
-            const tr = document.createElement('tr');
-            tr.className = "hover:bg-terminal-panelHover transition border-b border-terminal-border/40";
-            const actClass = t.action === 'BUY' ? "text-emerald-400 font-semibold" : "text-rose-400 font-semibold";
-            tr.innerHTML = `
-              <td class="py-2.5 px-3 tnum text-terminal-textMuted whitespace-nowrap">${t.trade_date}</td>
-              <td class="py-2.5 px-3 font-mono font-medium text-white">${t.ticker}</td>
-              <td class="py-2.5 px-3 ${actClass}">${t.action}</td>
-              <td class="py-2.5 px-3 tnum text-white">${t.shares.toFixed(4)}</td>
-              <td class="py-2.5 px-3 tnum text-terminal-textMuted">€${t.price.toFixed(4)}</td>
-              <td class="py-2.5 px-3 tnum text-white font-medium">€${t.total_amount.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}</td>
-              <td class="py-2.5 px-3 tnum text-terminal-textMuted">€${t.fee.toFixed(2)}</td>
-            `;
-            tradeBody.appendChild(tr);
-          });
-        }
-      }
-    }
-
-    // 10. Chart.js Dual Performance Curve (ReBel NAV vs MSCI World Benchmark)
-    function renderPortfolioChart() {
-      try {
-        const pc = state.portfolioChart;
-        if (!pc || !pc.dates) return;
-
-        document.getElementById('chart-port-ret').textContent = `${pc.current_return_pct >= 0 ? '+' : ''}${pc.current_return_pct.toFixed(2)}%`;
-        document.getElementById('chart-bench-ret').textContent = `${pc.benchmark_return_pct >= 0 ? '+' : ''}${pc.benchmark_return_pct.toFixed(2)}%`;
-        const alphaElem = document.getElementById('chart-alpha');
-        alphaElem.textContent = `${pc.alpha_pct >= 0 ? '+' : ''}${pc.alpha_pct.toFixed(2)}%`;
-        alphaElem.className = pc.alpha_pct >= 0 ? "text-emerald-400 font-bold" : "text-rose-400 font-bold";
-
-        const canvas = document.getElementById('portfolioChart');
-        if (!canvas) return;
-        const ctx = canvas.getContext('2d');
-        if (chartInstance) {
-          chartInstance.destroy();
-          chartInstance = null;
-        }
-
-        // Ensure benchmark scaled series exists
-        const benchData = pc.benchmark_nav_scaled && pc.benchmark_nav_scaled.length === pc.dates.length
-          ? pc.benchmark_nav_scaled
-          : (pc.benchmark_returns_pct || []).map(r => (r !== null && r !== undefined) ? roundNum(10000.0 * (1.0 + r / 100.0), 2) : null);
-
-        chartInstance = new Chart(ctx, {
-          type: 'line',
-          data: {
-            labels: pc.dates,
-            datasets: [
-              {
-                label: 'ReBel Portfolio NAV (€)',
-                data: pc.portfolio_nav,
-                borderColor: '#B40036',
-                backgroundColor: 'rgba(180, 0, 54, 0.08)',
-                borderWidth: 2.2,
-                fill: true,
-                tension: 0.2,
-                spanGaps: false,
-                pointRadius: 2.5,
-                pointHoverRadius: 5,
-                pointHoverBackgroundColor: '#FFFFFF',
-                pointHoverBorderColor: '#B40036',
-              },
-              {
-                label: 'MSCI World Benchmark (€)',
-                data: benchData,
-                borderColor: '#38BDF8',
-                backgroundColor: 'transparent',
-                borderWidth: 1.8,
-                borderDash: [5, 4],
-                fill: false,
-                tension: 0.2,
-                spanGaps: false,
-                pointRadius: 2.5,
-                pointHoverRadius: 4,
-                pointHoverBackgroundColor: '#38BDF8',
-                pointHoverBorderColor: '#0E121B',
-              }
-            ]
-          },
-          options: {
-            responsive: true,
-            maintainAspectRatio: false,
-            resizeDelay: 300,
-            animation: false,
-            interaction: { mode: 'index', intersect: false },
-            plugins: {
-              legend: {
-                display: true,
-                position: 'top',
-                align: 'end',
-                labels: { color: '#8492A6', font: { family: 'DM Sans', size: 11 }, boxWidth: 12 }
-              },
-              tooltip: {
-                backgroundColor: '#0E121B',
-                borderColor: '#B40036',
-                borderWidth: 1,
-                titleColor: '#FFFFFF',
-                bodyColor: '#F8FAFC',
-                titleFont: { family: 'JetBrains Mono', size: 11 },
-                bodyFont: { family: 'DM Sans', size: 11 },
-                callbacks: {
-                  label: function(context) {
-                    const val = context.parsed.y;
-                    if (val === null || val === undefined || isNaN(val)) return null;
-                    const label = context.dataset.label || '';
-                    const pct = ((val - 10000.0) / 10000.0) * 100;
-                    return `${label}: €${val.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})} (${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%)`;
-                  }
-                }
-              }
-            },
-            scales: {
-              x: {
-                grid: { color: 'rgba(26, 33, 48, 0.6)' },
-                ticks: { color: '#8492A6', font: { family: 'JetBrains Mono', size: 10 }, maxTicksLimit: 10 }
-              },
-              y: {
-                grid: { color: 'rgba(26, 33, 48, 0.6)' },
-                ticks: {
-                  color: '#8492A6',
-                  font: { family: 'JetBrains Mono', size: 10 },
-                  callback: function(v) { return '€' + v.toLocaleString(); }
-                }
-              }
-            }
-          }
-        });
-      } catch (err) {
-        console.error("Portfolio chart render error:", err);
-      }
-    }
-
-    function roundNum(val, dec = 2) {
-      return Number(Math.round(val + 'e' + dec) + 'e-' + dec);
-    }
-
-    // 11. Chart.js Asset Allocation Donut Chart
-    function renderAllocationDonut() {
-      try {
-        const canvas = document.getElementById('allocationDonutChart');
-        if (!canvas) return;
-        const ctx = canvas.getContext('2d');
-        if (donutInstance) {
-          donutInstance.destroy();
-          donutInstance = null;
-        }
-
-        const labels = [];
-        const data = [];
-        const palette = [
-          '#B40036', '#E9D5FF', '#38BDF8', '#34D399', '#FBBF24',
-          '#F472B6', '#A78BFA', '#60A5FA', '#4ADE80', '#F87171',
-          '#818CF8', '#F43F5E', '#10B981', '#F59E0B', '#06B6D4'
-        ];
-
-        let maxSingle = 0.0;
-        if (state.positions && state.positions.length > 0) {
-          state.positions.forEach(p => {
-            labels.push(p.ticker);
-            data.push(p.weight_pct);
-            if (p.weight_pct > maxSingle) maxSingle = p.weight_pct;
-          });
-        }
-
-        const cashPct = state.nav > 0 ? parseFloat(((state.cash / state.nav) * 100).toFixed(1)) : 100.0;
-        labels.push('Cash Reserve');
-        data.push(cashPct);
-
-        const bgColors = [];
-        for (let i = 0; i < labels.length - 1; i++) {
-          bgColors.push(palette[i % palette.length]);
-        }
-        bgColors.push('#475569'); // Slate for Cash Reserve
-
-        const assetCountElem = document.getElementById('donut-asset-count');
-        const cashSummaryElem = document.getElementById('donut-cash-summary');
-        const maxSingleElem = document.getElementById('donut-max-single');
-        if (assetCountElem) assetCountElem.textContent = `${state.positions.length} Positions Active`;
-        if (cashSummaryElem) cashSummaryElem.textContent = `${cashPct.toFixed(1)}%`;
-        if (maxSingleElem) maxSingleElem.textContent = `${maxSingle.toFixed(1)}%`;
-
-        donutInstance = new Chart(ctx, {
-          type: 'doughnut',
-          data: {
-            labels: labels,
-            datasets: [{
-              data: data,
-              backgroundColor: bgColors,
-              borderColor: '#0E121B',
-              borderWidth: 2
-            }]
-          },
-          options: {
-            responsive: true,
-            maintainAspectRatio: false,
-            resizeDelay: 300,
-            animation: false,
-            plugins: {
-              legend: {
-                display: true,
-                position: 'right',
-                labels: {
-                  color: '#8492A6',
-                  font: { family: 'DM Sans', size: 10 },
-                  boxWidth: 8
-                }
-              },
-              tooltip: {
-                callbacks: {
-                  label: function(context) {
-                    const label = context.label || '';
-                    const val = context.parsed;
-                    const eurVal = (state.nav * (val / 100.0)).toFixed(2);
-                    return `${label}: ${val.toFixed(1)}% (€${parseFloat(eurVal).toLocaleString()})`;
-                  }
-                }
-              }
-            },
-            cutout: '68%'
-          }
-        });
-      } catch (err) {
-        console.error("Donut chart render error:", err);
-      }
-    }
-
-    // 12. Tab Switcher
-    function switchTab(tabId) {
-      const tabs = ['orders', 'etfstats', 'macro', 'news', 'ledger'];
-      tabs.forEach(t => {
-        const sec = document.getElementById(`tab-${t}`);
-        const btn = document.getElementById(`tab-btn-${t}`);
-        if (t === tabId) {
-          if (sec) sec.classList.remove('hidden');
-          if (btn) {
-            btn.classList.add('border-belfius', 'text-white');
-            btn.classList.remove('border-transparent', 'text-terminal-textMuted');
-          }
-        } else {
-          if (sec) sec.classList.add('hidden');
-          if (btn) {
-            btn.classList.remove('border-belfius', 'text-white');
-            btn.classList.add('border-transparent', 'text-terminal-textMuted');
-          }
-        }
-      });
-      lucide.createIcons();
-    }
-
-    async function onSimModeChanged() {
-      const mode = document.getElementById('sim-mode-select').value;
-      state.simMode = mode;
-      await fetch('/api/simulation/mode', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mode: mode })
-      });
-      updateNoticeBanners();
-      showToast(`Mode updated to: ${mode === 'SIMULATION' ? 'Historical Simulation' : 'Competition Live'}`, 'info');
-    }
-
-    async function onInteractionModeChanged() {
-      const mode = document.getElementById('interaction-mode-select').value;
-      state.interactionMode = mode;
-      await fetch('/api/simulation/mode', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ interaction_mode: mode })
-      });
-      updateNoticeBanners();
-      renderOrders();
-      showToast(`Framework updated to: ${mode === 'MANDATE' ? 'Autonomous Mandate' : 'Advisory Copilot'}`, 'info');
-    }
-
-    async function onDateChanged() {
-      state.currentTradingDate = document.getElementById('date-select').value;
-      await runRebalance();
-      await loadUniverseStats();
-    }
-
-    // =========================================================================
-    // LIVE TRADING UTILITIES: REFRESH MARKET DATA & BELFIUS ORDER TICKET EXPORT
-    // =========================================================================
-    let _lastExportedTicket = null;
-
-    async function refreshMarketData() {
-      const btn = document.getElementById('btn-refresh-data');
-      if (btn) btn.disabled = true;
-      showLoadingOverlay("Refreshing Market Prices", "Downloading latest Xetra / Brussels / Milan EUR close prices and verifying walk-forward RF model...");
-      try {
-        const res = await fetch('/api/data/refresh', { method: 'POST' });
-        if (!res.ok) throw new Error("HTTP " + res.status);
-        const data = await res.json();
-        showToast(data.message || `Refreshed up to ${data.latest_market_date}`, 'success');
-        await fetchSimulationState();
-        await runRebalance();
-        await loadUniverseStats();
-      } catch (err) {
-        console.error(err);
-        showToast(`Price refresh failed: ${err.message}`, 'error');
-      } finally {
-        hideLoadingOverlay();
-        if (btn) btn.disabled = false;
-      }
-    }
-
-    async function openOrderTicketModal() {
-      if (!state.orders || state.orders.length === 0) {
-        showToast("No active orders to export. Run Multi-Agent Allocation first.", "info");
-        return;
-      }
-      try {
-        const res = await fetch('/api/export/order-ticket', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            trading_date: state.currentTradingDate,
-            orders: state.orders,
-            risk_profile: state.riskProfile
-          })
-        });
-        if (!res.ok) throw new Error("HTTP " + res.status);
-        const data = await res.json();
-        _lastExportedTicket = data;
-
-        const c = data.checklist;
-        document.getElementById('ticket-subtitle').textContent =
-          `Session ${data.trading_date} · Execution anchored to ${data.as_of_date} Close (EUR) · Saved: ${data.saved_markdown_path}`;
-
-        const badge = document.getElementById('ticket-ready-badge');
-        if (c.ready_for_belfius_form) {
-          badge.className = "px-2.5 py-1 rounded text-[11px] font-bold bg-emerald-950 text-emerald-300 border border-emerald-600";
-          badge.textContent = "READY FOR BELFIUS FORM";
-        } else {
-          badge.className = "px-2.5 py-1 rounded text-[11px] font-bold bg-rose-950 text-rose-300 border border-rose-600";
-          badge.textContent = "CHECK VIOLATIONS";
-        }
-
-        document.getElementById('ticket-kpis').innerHTML = `
-          <div class="p-2.5 rounded bg-terminal-bg border border-terminal-border">
-            <div class="text-[10px] text-terminal-textMuted uppercase">Orders (Cap 5)</div>
-            <div class="text-sm font-bold tnum ${c.order_count_valid ? 'text-emerald-400' : 'text-rose-400'}">${c.total_orders}/5 (${c.sell_orders_count} SELL · ${c.buy_orders_count} BUY)</div>
-          </div>
-          <div class="p-2.5 rounded bg-terminal-bg border border-terminal-border">
-            <div class="text-[10px] text-terminal-textMuted uppercase">Pre-Trade Cash</div>
-            <div class="text-sm font-bold tnum text-white">€${c.pre_trade_cash_eur.toLocaleString(undefined, {minimumFractionDigits: 2})}</div>
-          </div>
-          <div class="p-2.5 rounded bg-terminal-bg border border-terminal-border">
-            <div class="text-[10px] text-terminal-textMuted uppercase">SELL Proceeds / BUY Cost</div>
-            <div class="text-sm font-bold tnum text-white">+€${c.total_sell_proceeds_eur.toLocaleString(undefined, {minimumFractionDigits: 2})} / -€${c.total_buy_cost_eur.toLocaleString(undefined, {minimumFractionDigits: 2})}</div>
-          </div>
-          <div class="p-2.5 rounded bg-terminal-bg border border-terminal-border">
-            <div class="text-[10px] text-terminal-textMuted uppercase">Post-Trade Cash (>= €0)</div>
-            <div class="text-sm font-bold tnum ${c.cash_sufficient ? 'text-emerald-400' : 'text-rose-400'}">€${c.post_trade_cash_eur.toLocaleString(undefined, {minimumFractionDigits: 2})}</div>
-          </div>
-        `;
-
-        const tbody = document.getElementById('ticket-table-body');
-        tbody.innerHTML = data.rows.map(r => {
-          const actCls = r.action === 'SELL' ? 'bg-rose-950 text-rose-300 border-rose-700' : 'bg-emerald-950 text-emerald-300 border-emerald-700';
-          const distCls = r.distribution_policy === 'DIST' ? 'bg-amber-950 text-amber-300 border-amber-600' : 'bg-slate-800 text-slate-300 border-slate-700';
-          return `
-            <tr class="border-b border-terminal-border/60 hover:bg-terminal-bg/60">
-              <td class="py-2 px-2.5 tnum text-terminal-textMuted">${r.order_no}</td>
-              <td class="py-2 px-2.5"><span class="px-2 py-0.5 rounded text-[10px] font-bold border ${actCls}">${r.action}</span></td>
-              <td class="py-2 px-2.5 font-mono font-semibold text-white">${r.ticker}</td>
-              <td class="py-2 px-2.5 font-mono text-[11px] text-terminal-textMuted">${r.isin}</td>
-              <td class="py-2 px-2.5 text-[11px] text-terminal-textMuted">${r.official_exchange}</td>
-              <td class="py-2 px-2.5 tnum text-right text-white">€${r.t_minus_1_close_eur.toFixed(4)}</td>
-              <td class="py-2 px-2.5 tnum text-right font-semibold text-white">€${r.order_amount_eur.toLocaleString(undefined, {minimumFractionDigits: 2})}</td>
-              <td class="py-2 px-2.5 tnum text-right font-mono text-rebel-lilac font-semibold">${r.fractional_units.toFixed(6)}</td>
-              <td class="py-2 px-2.5 text-center"><span class="px-1.5 py-0.5 rounded text-[9px] font-bold border ${distCls}">${r.distribution_policy}</span></td>
-            </tr>`;
-        }).join('');
-
-        const alertsBox = document.getElementById('ticket-warnings-box');
-        const allAlerts = [...(c.ex_dividend_warnings || []), ...(c.special_notes || [])];
-        if (allAlerts.length > 0) {
-          alertsBox.classList.remove('hidden');
-          alertsBox.innerHTML = `<div class="text-[11px] font-semibold text-amber-300 mb-1">Pre-Submission Advisories (Ex-Dividend & Execution Checks)</div>` +
-            allAlerts.map(a => `<div class="text-[11px] text-amber-200/90">• ${a}</div>`).join('');
-        } else {
-          alertsBox.classList.add('hidden');
-        }
-
-        document.getElementById('order-ticket-modal').classList.remove('hidden');
-        lucide.createIcons();
-      } catch (err) {
-        console.error(err);
-        showToast(`Failed to generate Belfius ticket: ${err.message}`, 'error');
-      }
-    }
-
-    function closeOrderTicketModal() {
-      document.getElementById('order-ticket-modal').classList.add('hidden');
-    }
-
-    function copyTicketCsv() {
-      if (!_lastExportedTicket) return;
-      navigator.clipboard.writeText(_lastExportedTicket.csv_content);
-      showToast("Copied Belfius Order Ticket CSV to clipboard!", "success");
-    }
-
-    function downloadTicketFile(ext) {
-      if (!_lastExportedTicket) return;
-      const content = ext === 'csv' ? _lastExportedTicket.csv_content : _lastExportedTicket.markdown_content;
-      const mime = ext === 'csv' ? 'text/csv;charset=utf-8;' : 'text/markdown;charset=utf-8;';
-      const blob = new Blob([content], { type: mime });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `belfius_qdc_ticket_${_lastExportedTicket.trading_date}.${ext}`;
-      a.click();
-      URL.revokeObjectURL(url);
-    }
-  </script>
-
-  <!-- BELFIUS ORDER TICKET EXPORT MODAL -->
-  <div id="order-ticket-modal" class="hidden fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-    <div class="bg-terminal-panel border border-terminal-border rounded-xl shadow-2xl w-full max-w-5xl max-h-[90vh] overflow-y-auto p-6 space-y-4">
-      <div class="flex items-start justify-between border-b border-terminal-border pb-3">
+  </aside>
+
+  <!-- BELFIUS ORDER TICKET MODAL -->
+  <div id="ticket-modal" class="fixed inset-0 bg-slate-900/40 backdrop-blur-[1px] z-50 hidden flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-2xl w-full overflow-hidden">
+      <div class="p-4 border-b border-slate-100 flex items-center justify-between">
         <div>
-          <h3 class="text-base font-bold text-white flex items-center space-x-2">
-            <i data-lucide="file-spreadsheet" class="w-4 h-4 text-amber-400"></i>
-            <span>Belfius QDC Official Order Submission Ticket</span>
-          </h3>
-          <p id="ticket-subtitle" class="text-[11px] text-terminal-textMuted mt-0.5"></p>
+          <h3 class="font-bold text-sm text-slate-900">Belfius QDC Order Ticket</h3>
+          <p class="text-[11px] text-slate-500" id="ticket-sub">Ready to copy into the official Belfius ReBel submission form</p>
         </div>
-        <div class="flex items-center space-x-3">
-          <span id="ticket-ready-badge"></span>
-          <button onclick="closeOrderTicketModal()" class="text-terminal-textMuted hover:text-white p-1">
-            <i data-lucide="x" class="w-5 h-5"></i>
-          </button>
-        </div>
+        <button onclick="closeTicketModal()" class="text-slate-400 hover:text-slate-700 text-xl leading-none">&times;</button>
       </div>
-
-      <div id="ticket-kpis" class="grid grid-cols-2 md:grid-cols-4 gap-3"></div>
-
-      <div id="ticket-warnings-box" class="hidden p-3 rounded-lg bg-amber-950/40 border border-amber-700/70 space-y-1"></div>
-
-      <div class="overflow-x-auto border border-terminal-border rounded-lg">
-        <table class="w-full text-xs text-left">
-          <thead class="bg-terminal-bg text-terminal-textMuted uppercase text-[10px]">
-            <tr>
-              <th class="py-2 px-2.5">#</th>
-              <th class="py-2 px-2.5">Action</th>
-              <th class="py-2 px-2.5">Ticker</th>
-              <th class="py-2 px-2.5">ISIN</th>
-              <th class="py-2 px-2.5">Official Exchange</th>
-              <th class="py-2 px-2.5 text-right">T-1 Close (EUR)</th>
-              <th class="py-2 px-2.5 text-right">Amount (EUR)</th>
-              <th class="py-2 px-2.5 text-right">Fractional Units</th>
-              <th class="py-2 px-2.5 text-center">Dist</th>
-            </tr>
-          </thead>
-          <tbody id="ticket-table-body"></tbody>
-        </table>
+      <div class="p-4 max-h-96 overflow-y-auto">
+        <pre id="ticket-text" class="text-[11px] font-mono bg-slate-50 border border-slate-200 rounded-xl p-3.5 whitespace-pre-wrap text-slate-800"></pre>
       </div>
-
-      <div class="flex flex-wrap items-center justify-between pt-2 border-t border-terminal-border gap-2">
-        <div class="text-[11px] text-terminal-textMuted">
-          Orders are sequenced strictly <strong>SELL first, then BUY</strong> (QDC FAQ Q5, Q7, Q9). A permanent audit copy is saved in <code>logs/order_tickets/</code>.
-        </div>
-        <div class="flex items-center space-x-2">
-          <button onclick="copyTicketCsv()" class="px-3 py-1.5 rounded border border-terminal-border bg-terminal-bg hover:bg-slate-800 text-white text-xs font-medium transition">
-            Copy CSV
-          </button>
-          <button onclick="downloadTicketFile('csv')" class="px-3 py-1.5 rounded border border-sky-600 bg-sky-950/50 hover:bg-sky-900 text-sky-300 text-xs font-medium transition">
-            Download .CSV
-          </button>
-          <button onclick="downloadTicketFile('md')" class="px-3 py-1.5 rounded bg-belfius hover:bg-belfius-hover text-white text-xs font-medium transition">
-            Download .MD Ticket
-          </button>
-        </div>
+      <div class="p-4 bg-slate-50 border-t border-slate-100 flex justify-end gap-2">
+        <button onclick="closeTicketModal()" class="px-4 py-2 rounded-xl border border-slate-200 bg-white text-xs font-medium text-slate-700">Close</button>
+        <button onclick="copyTicketText()" class="px-4 py-2 rounded-xl bg-belfius hover:bg-belfius-hover text-white text-xs font-semibold">Copy to Clipboard</button>
       </div>
     </div>
   </div>
+
+  <!-- HITL ACTUAL EXECUTED TRADES MODAL -->
+  <div id="hitl-modal" class="fixed inset-0 bg-slate-900/40 backdrop-blur-[1px] z-50 hidden flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-2xl w-full overflow-hidden">
+      <div class="p-4 border-b border-slate-100 flex items-center justify-between">
+        <div>
+          <h3 class="font-bold text-sm text-slate-900">Log Actual Executed Trades (HITL Adjustment)</h3>
+          <p class="text-[11px] text-slate-500">Edit what you actually traded on Belfius. AI proposals remain logged alongside for full auditability.</p>
+        </div>
+        <button onclick="closeHitlJournalModal()" class="text-slate-400 hover:text-slate-700 text-xl leading-none">&times;</button>
+      </div>
+      <div class="p-4 space-y-3 max-h-[70vh] overflow-y-auto text-xs">
+        <div class="bg-slate-50 border border-slate-200 rounded-xl p-3">
+          <div class="text-[11px] font-semibold text-slate-500 mb-1">AI Proposed for Session <span id="hitl-modal-date" class="font-mono text-slate-800">--</span>:</div>
+          <div id="hitl-modal-proposed" class="text-[11px] text-slate-700 font-mono"></div>
+        </div>
+        <div class="flex items-center justify-between">
+          <span class="font-semibold text-slate-800">Actual Executed Orders (Max 5)</span>
+          <button onclick="addHitlOrderRow()" class="text-xs font-semibold text-belfius hover:underline">+ Add Order</button>
+        </div>
+        <div id="hitl-modal-rows" class="space-y-2"></div>
+        <div class="space-y-1">
+          <label class="font-medium text-slate-700">HITL Rationale Note (for QDC Audit Log)</label>
+          <input id="hitl-modal-notes" type="text" placeholder="e.g. Replaced leveraged ETF with Gold due to upcoming FOMC..."
+            class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:border-belfius">
+        </div>
+      </div>
+      <div class="p-4 bg-slate-50 border-t border-slate-100 flex justify-end gap-2">
+        <button onclick="closeHitlJournalModal()" class="px-4 py-2 rounded-xl border border-slate-200 bg-white text-xs font-medium text-slate-700">Cancel</button>
+        <button onclick="submitHitlJournal()" class="px-4 py-2 rounded-xl bg-belfius hover:bg-belfius-hover text-white text-xs font-semibold">Save Executed Trades &amp; Recalculate NAV</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
 </body>
 </html>

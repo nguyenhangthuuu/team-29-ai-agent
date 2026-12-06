@@ -41,6 +41,8 @@ class AgentState(TypedDict, total=False):
     proposal_obj: Optional[Dict[str, Any]]  # Full serialized PortfolioProposal for API/UI consumers
     portfolio_memo: str
     risk_evaluation: Dict[str, Any]
+    critique_iteration: Optional[int]  # Adversarial Risk Critic loop counter (hard cap max_iter=3)
+    risk_critique_feedback: Optional[str]  # Structured critique passed from risk_audit_node back to PM
     human_approved: bool
     human_decision: str
     human_notes: str

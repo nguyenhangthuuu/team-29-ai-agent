@@ -7,8 +7,8 @@ Design Principles (QuantumBlack Architecture + QDC Cost Optimisation):
   1. Single Source of Truth for all LLM invocations across Macro, Headline Audit,
      Portfolio Manager, and Advisory Copilot agents.
   2. Automatic Multi-Model Failover Chain:
-       Primary GEMINI_MODEL (default: gemini-3.5-flash)
-       -> gemini-3.5-flash-lite -> gemini-3.6-flash -> gemini-3.7-flash -> gemini-3.8-flash
+       Primary GEMINI_MODEL (default: gemini-2.5-flash)
+       -> gemini-2.5-flash-lite -> gemini-2.0-flash -> gemini-2.0-flash-lite
        -> optional OpenAI (gpt-4o-mini) -> safe Deterministic Fallback ($0 crash risk).
   3. Zero-Waste In-Memory TTL Caching: identical prompts within the trading session
      hit memory cache (<1ms, 0 tokens).
@@ -33,11 +33,10 @@ load_dotenv()
 T = TypeVar("T", bound=BaseModel)
 
 DEFAULT_GEMINI_CHAIN: List[str] = [
-    "gemini-3.5-flash",
-    "gemini-3.5-flash-lite",
-    "gemini-3.6-flash",
-    "gemini-3.7-flash",
-    "gemini-3.8-flash",
+    "gemini-2.5-flash",
+    "gemini-2.5-flash-lite",
+    "gemini-2.0-flash",
+    "gemini-2.0-flash-lite",
 ]
 
 # In-memory TTL caches & live telemetry counters
@@ -74,8 +73,16 @@ def _get_openai_key() -> Optional[str]:
     return key
 
 
+def _sanitize_gemini_model(model_name: str) -> str:
+    clean = (model_name or "").strip()
+    # Guard against stale .env entries pointing to non-existent gemini-3.x placeholders
+    if not clean or clean.startswith("gemini-3."):
+        return "gemini-2.5-flash"
+    return clean
+
+
 def _build_gemini_model_chain() -> List[str]:
-    primary = os.getenv("GEMINI_MODEL", "gemini-3.5-flash").strip()
+    primary = _sanitize_gemini_model(os.getenv("GEMINI_MODEL", "gemini-2.5-flash"))
     chain = [primary] if primary else []
     for m in DEFAULT_GEMINI_CHAIN:
         if m not in chain:
@@ -87,7 +94,7 @@ def get_llm_status() -> Dict[str, Any]:
     """Returns live LLM router configuration, active mode, token counts, and estimated cost."""
     g_key = _get_gemini_key()
     o_key = _get_openai_key()
-    primary_model = os.getenv("GEMINI_MODEL", "gemini-3.5-flash") if g_key else (
+    primary_model = _sanitize_gemini_model(os.getenv("GEMINI_MODEL", "gemini-2.5-flash")) if g_key else (
         os.getenv("OPENAI_MODEL", "gpt-4o-mini") if o_key else "deterministic-fallback"
     )
     provider = "google-genai" if g_key else ("openai" if o_key else "deterministic")
@@ -171,7 +178,7 @@ def invoke_structured(
                     out_tok = int(getattr(usage, "candidates_token_count", 0) or 0)
 
                     _TELEMETRY["provider"] = "google-genai"
-                    _TELEMETRY["configured_model"] = os.getenv("GEMINI_MODEL", "gemini-3.5-flash")
+                    _TELEMETRY["configured_model"] = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
                     _TELEMETRY["last_active_model"] = model_name
                     _TELEMETRY["last_mode"] = "LLM_LIVE"
                     _TELEMETRY["total_calls"] += 1
@@ -311,7 +318,7 @@ def invoke_text(
                     out_tok = int(getattr(usage, "candidates_token_count", 0) or 0)
 
                     _TELEMETRY["provider"] = "google-genai"
-                    _TELEMETRY["configured_model"] = os.getenv("GEMINI_MODEL", "gemini-3.5-flash")
+                    _TELEMETRY["configured_model"] = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
                     _TELEMETRY["last_active_model"] = model_name
                     _TELEMETRY["last_mode"] = "LLM_LIVE"
                     _TELEMETRY["total_calls"] += 1

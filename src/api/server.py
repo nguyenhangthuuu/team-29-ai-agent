@@ -22,10 +22,15 @@ from fastapi import FastAPI, HTTPException, Request, Query
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
+from pathlib import Path
 from pydantic import BaseModel, Field
 
 from src.pipeline.etf_universe import ETF_UNIVERSE, ETFMeta
 from src.pipeline.portfolio_ledger import PortfolioLedger, LedgerSnapshot
+from src.pipeline.trade_journal import (
+    record_hitl_session,
+    recalculate_portfolio_from_journal,
+)
 from src.pipeline.headline_audit import get_headline_audit_trail
 from src.pipeline.simulation_engine import SimulationEngine
 from src.pipeline.etf_stats import calculate_etf_universe_stats, METRIC_TOOLTIPS
@@ -38,12 +43,14 @@ from src.agents.technical import (
     evaluate_all_etfs, evaluate_etf_technical, retrain_if_new_data, _TECH_SIGNALS_CACHE
 )
 from src.agents.macro import evaluate_macro_agent, fetch_market_macro_indicators, MacroBriefing
+from src.agents.macro_indicator import evaluate_macro_indicator_agent
+from src.agents.news_event import evaluate_qualitative_news_agent
 from src.agents.risk import RiskManager, RISK_PROFILES, RiskEvaluation
 from src.agents.portfolio import PortfolioManagerAgent
 from src.orchestration.state import OrderItem, PortfolioProposal
 from src.orchestration.graph import build_advisory_graph
 
-app = FastAPI(title="Belfius ReBel Agentic Trader API", version="2.6.0")
+app = FastAPI(title="Belfius ReBel Agentic Trader API — Production v2.5", version="2.7.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -53,8 +60,12 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Global State Singletons
-PRICE_PATH = "data/etf_prices_eur.parquet"
+# Global State Singletons (anchored to PROJECT_ROOT for CWD independence)
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+WEB_DIR = PROJECT_ROOT / "src" / "web"
+if WEB_DIR.exists():
+    app.mount("/static", StaticFiles(directory=str(WEB_DIR)), name="static")
+PRICE_PATH = str(PROJECT_ROOT / "data" / "etf_prices_eur.parquet")
 _prices_df: Optional[pd.DataFrame] = None
 
 # Institutional Simulation Engine & Unified LangGraph Pipeline Singletons
@@ -63,6 +74,7 @@ _ledger = sim_engine.ledger
 _advisory_graph = build_advisory_graph()
 
 _last_proposal: Optional[PortfolioProposal] = None
+_last_ai_proposed_orders: List[Dict[str, Any]] = []
 _last_risk_eval: Optional[RiskEvaluation] = None
 _last_signals: Optional[Dict[str, Any]] = None
 _last_macro: Optional[Any] = None
@@ -619,7 +631,7 @@ def get_etf_advise_thesis_endpoint(
 ):
     """
     Generates a concise 2-3 sentence AI Mini-Thesis in natural language for Mode Advise.
-    Technical ML has 85% weight, Macro News carries 15% weight.
+    Production v2.5: 60% Technical ML / 40% Quantitative Macro Smooth Tilts (+ 0% Qualitative News HITL-Only).
     """
     df = get_market_data()
     t_req = trading_date or sim_engine.current_trading_date
@@ -707,8 +719,9 @@ def run_rebalance(req: RebalanceRequest):
         current_nav = _ledger.mark_to_market(current_prices) if current_prices else 10000.0
         meta_map = {e.ticker: e for e in ETF_UNIVERSE}
 
-        # Mode Branching: MANDATE (Unified LangGraph 5-Node Pipeline) vs ADVISE (Discretionary Copilot)
+        # Mode Branching: MANDATE (Unified LangGraph Adversarial Critique Pipeline) vs ADVISE (Discretionary Copilot)
         used_langgraph = False
+        critique_iterations = 0
         if req.mode.upper() == "ADVISE" and req.custom_orders:
             # 2. Technical Agent (evaluated on historical data up to as_of_date)
             tech_signals = evaluate_all_etfs(date_slice)
@@ -815,7 +828,12 @@ def run_rebalance(req: RebalanceRequest):
         else:
             # Unified LangGraph 5-Node Pipeline: Data -> Technical -> Macro -> Risk -> Portfolio Manager
             used_langgraph = True
-            serialized_holdings = {t: pos.model_dump() for t, pos in _ledger.positions.items()}
+            from dataclasses import asdict as _asdict, is_dataclass as _is_dc
+            serialized_holdings = {
+                t: (pos.model_dump() if hasattr(pos, "model_dump") else (_asdict(pos) if _is_dc(pos) else dict(pos)))
+                for t, pos in _ledger.positions.items()
+                if float(getattr(pos, "market_value", 0.0)) > 1.0
+            }
             graph_state = _advisory_graph.invoke(
                 {
                     "trading_date": t_date,
@@ -835,11 +853,44 @@ def run_rebalance(req: RebalanceRequest):
             macro_briefing = MacroBriefing(**graph_state["macro_briefing_obj"])
             proposal = PortfolioProposal(**graph_state["proposal_obj"])
             risk_eval = RiskEvaluation(**graph_state["risk_evaluation"])
+            critique_iterations = int(graph_state.get("critique_iteration") or 0)
             _last_signals = tech_signals
             _last_macro = macro_briefing
 
         _last_proposal = proposal
+        if used_langgraph:
+            global _last_ai_proposed_orders
+            _last_ai_proposed_orders = [o.model_dump() for o in proposal.orders]
         _last_risk_eval = risk_eval
+
+        # Production v2.5 Quantitative Macro (Sigmoid Stress + Hard Rates) & Qualitative HITL (0% Optimizer Weight)
+        try:
+            q_macro = evaluate_macro_indicator_agent(trading_date=t_date, as_of_date=as_of_date, force_refresh=False)
+        except Exception:
+            q_macro = None
+
+        try:
+            q_news = evaluate_qualitative_news_agent(
+                as_of_date=as_of_date,
+                us_2y_5d_bps=q_macro.us_2y_5d_bps if q_macro else None,
+                eur_2y_5d_bps=q_macro.eur_2y_5d_bps if q_macro else None,
+                use_llm=False,
+                fetch_headlines=False,
+            )
+        except Exception:
+            q_news = None
+
+        # Compute point-in-time 60d asset volatilities & post-trade max pairwise correlation
+        rm_telemetry = RiskManager(risk_profile=req.risk_profile)
+        order_tickers = [o.ticker for o in proposal.orders]
+        asset_vols_60d = rm_telemetry.get_asset_volatilities(order_tickers, as_of_date=as_of_date, window=60)
+        held_and_ordered = list(dict.fromkeys(list(_ledger.positions.keys()) + order_tickers))
+        cmat_60d = rm_telemetry.get_correlation_matrix(held_and_ordered, as_of_date=as_of_date, window=60)
+        max_pairwise_corr_60d = 0.0
+        if not cmat_60d.empty and len(cmat_60d.columns) >= 2:
+            arr_corr = cmat_60d.values.copy()
+            np.fill_diagonal(arr_corr, -1.0)
+            max_pairwise_corr_60d = round(float(np.nanmax(arr_corr)), 2)
 
         market_ind = fetch_market_macro_indicators(as_of_date=as_of_date)
         vix = float(market_ind.get("VIX", 16.5))
@@ -889,6 +940,7 @@ def run_rebalance(req: RebalanceRequest):
                 "limit_price_eur": round(price, 4),
                 "fractional_units": units_est,
                 "conviction_score": round(conviction, 3),
+                "asset_vol_60d_pct": round(asset_vols_60d.get(o.ticker, 0.20) * 100.0, 1),
                 "momentum_label": sig_dict.get("trend", sig_dict.get("primary_trend", "BULLISH")),
                 "thesis_memo": o.rationale,
                 "price_history_30d": price_hist_30d,
@@ -1031,8 +1083,32 @@ def run_rebalance(req: RebalanceRequest):
 
         response_payload = {
             "nav": round(current_nav, 2),
+            "cash_eur": round(_ledger.cash, 2),
             "trading_date": t_date,
             "as_of_date": as_of_date,
+            "risk_profile": req.risk_profile.upper(),
+            "profile_limits": {
+                "max_single_pct": round(rm_telemetry.max_single_weight * 100, 1),
+                "max_theme_pct": round(rm_telemetry.max_theme_weight * 100, 1),
+                "max_leveraged_pct": round(rm_telemetry.max_leveraged_total * 100, 1),
+                "min_cash_buffer_pct": round(rm_telemetry.min_cash_buffer * 100, 1),
+                "max_investable_pct": round((1.0 - rm_telemetry.min_cash_buffer) * 100, 1),
+                "max_var_target": round(rm_telemetry.max_var_target, 2),
+                "max_volatility_target": round(rm_telemetry.max_volatility_target, 1),
+            },
+            "positions": [
+                {
+                    "ticker": pos.ticker,
+                    "shares": round(float(pos.shares), 4),
+                    "avg_cost": round(float(getattr(pos, "avg_entry_price", 0.0)), 4),
+                    "current_price": round(float(pos.current_price), 4),
+                    "market_value": round(float(pos.market_value), 2),
+                    "weight_pct": round((float(pos.market_value) / max(1.0, current_nav)) * 100, 1),
+                    "unrealized_pnl": round(float(pos.unrealized_pnl), 2),
+                }
+                for pos in _ledger.positions.values()
+                if float(pos.market_value) > 1.0
+            ],
             "mode": sim_engine.mode,
             "interaction_mode": sim_engine.interaction_mode,
             "orchestration_engine": "langgraph_advisory_5node" if used_langgraph else "advisory_copilot_discretionary",
@@ -1048,6 +1124,15 @@ def run_rebalance(req: RebalanceRequest):
                 "status": "PASSED" if risk_eval.is_approved else "WARNING",
                 "var_95_daily_pct": round(risk_eval.var_95_daily_pct, 2),
                 "cvar_95_daily_pct": round(risk_eval.cvar_95_daily_pct, 2),
+                "portfolio_volatility_annualized": round(risk_eval.portfolio_volatility_annualized, 2),
+                "max_var_target": round(rm_telemetry.max_var_target, 2),
+                "max_volatility_target": round(rm_telemetry.max_volatility_target, 1),
+                "max_pairwise_corr_60d": max_pairwise_corr_60d,
+                "max_corr_cap": 0.75,
+                "critique_iterations": critique_iterations,
+                "max_critique_iterations": 3,
+                "sizing_method": "Inverse-Volatility Risk Parity + Method A Hard VaR",
+                "swap_conviction_hurdle": 0.10,
                 "leveraged_weight_pct": round(risk_eval.leveraged_exposure_pct * 100, 2),
                 "cash_buffer_pct": round(risk_eval.cash_reserve_pct * 100, 2),
                 "theme_weights": {k: round(v * 100, 2) for k, v in risk_eval.theme_concentrations.items()},
@@ -1055,17 +1140,55 @@ def run_rebalance(req: RebalanceRequest):
                 "recommendations": [risk_eval.risk_summary]
             },
             "macro_briefing": {
-                "regime": macro_briefing.macro_regime,
-                "sentiment_headline": macro_briefing.market_sentiment_score,
+                "regime": q_macro.macro_regime if q_macro else macro_briefing.macro_regime,
+                "stress_probability": round(float(q_macro.stress_probability), 4) if q_macro else 0.0,
+                "recommended_macro_weight": round(float(q_macro.recommended_macro_weight), 2) if q_macro else 0.40,
+                "sentiment_headline": q_macro.market_sentiment_score if q_macro else macro_briefing.market_sentiment_score,
                 "fed_hawkish_dovish_score": round(macro_briefing.fed_hawkish_dovish_score, 2),
                 "ecb_hawkish_dovish_score": round(macro_briefing.ecb_hawkish_dovish_score, 2),
-                "transatlantic_policy_spread": round(macro_briefing.transatlantic_policy_spread, 2),
-                "vix_level": vix,
+                "transatlantic_policy_spread": round(q_macro.transatlantic_2y_spread, 2) if q_macro else round(macro_briefing.transatlantic_policy_spread, 2),
+                "vix_level": q_macro.vix if q_macro else vix,
                 "gold_oil_ratio": gold_oil,
-                "theme_macro_tilts": {k: round(v, 2) for k, v in macro_briefing.theme_macro_tilts.items()},
-                "tail_risk_alerts": macro_briefing.tail_risk_alerts,
-                "executive_summary": natural_summary,
-                "central_bank_sectors": build_dynamic_central_bank_sectors(macro_briefing, market_ind)
+                "theme_macro_tilts": {
+                    k: round(v, 3) for k, v in (q_macro.theme_macro_tilts if q_macro else macro_briefing.theme_macro_tilts).items()
+                },
+                "tail_risk_alerts": (q_macro.tail_risk_alerts if q_macro else macro_briefing.tail_risk_alerts),
+                "executive_summary": q_macro.executive_summary if q_macro else natural_summary,
+                "central_bank_sectors": build_dynamic_central_bank_sectors(macro_briefing, market_ind),
+                "quantitative_rates": {
+                    "eur_estr": q_macro.eur_estr,
+                    "eur_2y": q_macro.eur_2y,
+                    "eur_10y": q_macro.eur_10y,
+                    "us_effr": q_macro.us_effr,
+                    "us_2y": q_macro.us_2y,
+                    "us_10y": q_macro.us_10y,
+                    "us_real_10y": q_macro.us_real_10y,
+                    "us_breakeven_10y": q_macro.us_breakeven_10y,
+                    "us_hy_oas": q_macro.us_hy_oas,
+                    "mmsr_ois_1m": q_macro.mmsr_ois_1m,
+                    "mmsr_ois_12m": q_macro.mmsr_ois_12m,
+                    "mmsr_ois_release_date": q_macro.mmsr_ois_release_date,
+                } if q_macro else {},
+                "qualitative_hitl": {
+                    "optimizer_weight": 0.0,
+                    "fed_title": q_news.fed_report.title if (q_news and q_news.fed_report) else "Federal Reserve Official Statement",
+                    "fed_pub_date": q_news.fed_report.pub_date if (q_news and q_news.fed_report) else as_of_date,
+                    "fed_pdf_path": q_news.fed_report.local_pdf_path if (q_news and q_news.fed_report) else "",
+                    "fed_executive_summary": (q_news.fed_report.executive_summary or "")[:650] if (q_news and q_news.fed_report) else "",
+                    "ecb_title": q_news.ecb_report.title if (q_news and q_news.ecb_report) else "ECB Financial Stability / Economic Bulletin",
+                    "ecb_pub_date": q_news.ecb_report.pub_date if (q_news and q_news.ecb_report) else as_of_date,
+                    "ecb_pdf_path": q_news.ecb_report.local_pdf_path if (q_news and q_news.ecb_report) else "",
+                    "ecb_executive_summary": (q_news.ecb_report.executive_summary or "")[:650] if (q_news and q_news.ecb_report) else "",
+                    "divergence_alerts": [
+                        msg for msg in [
+                            (f"FED ({q_news.fed_tone_shift.market_divergence_flag}): {q_news.fed_tone_shift.divergence_explanation}"
+                             if (q_news and q_news.fed_tone_shift and q_news.fed_tone_shift.divergence_explanation) else None),
+                            (f"ECB ({q_news.ecb_tone_shift.market_divergence_flag}): {q_news.ecb_tone_shift.divergence_explanation}"
+                             if (q_news and q_news.ecb_tone_shift and q_news.ecb_tone_shift.divergence_explanation) else None),
+                        ] if msg
+                    ],
+                    "binary_event_alerts": list(q_news.binary_event_alerts) if (q_news and q_news.binary_event_alerts) else [],
+                } if q_news else {"optimizer_weight": 0.0},
             },
             "headlines": headlines_out,
             "headline_window": {
@@ -1193,18 +1316,40 @@ def execute_orders(req: ExecuteRequest):
         {
             "ticker": o["ticker"],
             "action": str(o.get("action", "BUY")).upper(),
-            "amount": float(o.get("target_amount_eur", 0.0)),
+            "amount": float(o.get("target_amount_eur") or o.get("estimated_amount_eur") or o.get("amount_eur") or 0.0),
             "weight": float(o.get("target_weight_pct", 0.0)) / 100.0
         }
         for o in req.orders[:5]
     ]
 
-    snapshot = _ledger.execute_rebalancing(
+    # Record BOTH AI proposed orders & actually executed orders in the HITL Trade Journal
+    # and recalculate portfolio strictly from actually executed ETFs
+    proposed_ref = _last_ai_proposed_orders if _last_ai_proposed_orders else [
+        {"ticker": o["ticker"], "action": o["action"], "amount_eur": o["amount"], "weight_pct": o["weight"] * 100.0}
+        for o in target_orders
+    ]
+    executed_ref = [
+        {"ticker": o["ticker"], "action": o["action"], "amount_eur": o["amount"], "weight_pct": o["weight"] * 100.0}
+        for o in target_orders
+    ]
+    journal_res = record_hitl_session(
+        trading_date=t_date,
+        as_of_date=as_of_date,
+        proposed_orders=proposed_ref,
+        executed_orders=executed_ref,
+        human_notes=f"Executed via Web UI ({sim_engine.interaction_mode})",
+        risk_profile=req.risk_profile,
+        mode=sim_engine.interaction_mode,
+        prices_df=df,
+        sync_ledger=True,
+        ledger=_ledger,
+    )
+    snapshot = _ledger.snapshots[-1] if _ledger.snapshots else _ledger.execute_rebalancing(
         target_orders=target_orders,
         current_prices=current_prices,
         trade_date=t_date,
         var_95=_last_risk_eval.var_95_daily_pct if _last_risk_eval else 0.0,
-        cvar_95=_last_risk_eval.cvar_95_daily_pct if _last_risk_eval else 0.0
+        cvar_95=_last_risk_eval.cvar_95_daily_pct if _last_risk_eval else 0.0,
     )
 
     log_event(
@@ -1266,6 +1411,57 @@ def reset_portfolio():
     }
 
 
+class JournalRecordRequest(BaseModel):
+    trading_date: str
+    as_of_date: Optional[str] = None
+    risk_profile: str = "MODERATE"
+    mode: str = "ADVISE"
+    proposed_orders: Optional[List[Dict[str, Any]]] = None
+    executed_orders: List[Dict[str, Any]] = Field(default_factory=list)
+    human_notes: str = ""
+
+
+@app.get("/api/journal")
+def get_hitl_journal():
+    """
+    Returns full HITL Proposed-vs-Executed trade journal and exact portfolio valuation
+    recalculated strictly from actually executed ETFs (plus HITL Value-Add vs. pure AI shadow).
+    """
+    df = get_market_data()
+    return recalculate_portfolio_from_journal(prices_df=df, sync_ledger=False)
+
+
+@app.post("/api/journal/record")
+def post_hitl_journal_record(req: JournalRecordRequest):
+    """
+    Logs AI proposed orders alongside human-adjusted actual executed orders (<= 5 orders),
+    recalculates Portfolio NAV & Positions strictly from actually traded ETFs, and syncs PortfolioLedger.
+    """
+    _REBALANCE_RESPONSE_CACHE.clear()
+    df = get_market_data()
+    t_date, default_as_of = sim_engine.resolve_dates(req.trading_date)
+    as_of_date = req.as_of_date or default_as_of
+    proposed = req.proposed_orders if req.proposed_orders is not None else _last_ai_proposed_orders
+
+    try:
+        res = record_hitl_session(
+            trading_date=t_date,
+            as_of_date=as_of_date,
+            proposed_orders=proposed,
+            executed_orders=req.executed_orders,
+            human_notes=req.human_notes,
+            risk_profile=req.risk_profile,
+            mode=req.mode,
+            prices_df=df,
+            sync_ledger=True,
+            ledger=_ledger,
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+
+    return res
+
+
 @app.get("/api/ledger/history")
 def get_ledger_history():
     """Returns complete trade log and historical mark-to-market snapshots."""
@@ -1297,14 +1493,22 @@ def get_ledger_history():
     }
 
 
-# Serve the Web Advisory Cockpit
+# Serve the Minimal Belfius ReBel Web UI (Production v2.5)
 @app.get("/", response_class=HTMLResponse)
 def serve_index():
-    index_path = os.path.join(os.path.dirname(__file__), "..", "web", "index.html")
-    if os.path.exists(index_path):
-        with open(index_path, "r", encoding="utf-8") as f:
-            return f.read()
-    return "<h1>Belfius ReBel Neo-Terminal UI Loading...</h1>"
+    index_path = WEB_DIR / "index.html"
+    if index_path.exists():
+        return index_path.read_text(encoding="utf-8")
+    return "<h1>Belfius ReBel UI Loading...</h1>"
+
+
+# Serve the Original Dark Neo-Terminal UI Backup
+@app.get("/legacy", response_class=HTMLResponse)
+def serve_legacy_index():
+    backup_path = WEB_DIR / "index_v1_backup.html"
+    if backup_path.exists():
+        return backup_path.read_text(encoding="utf-8")
+    return "<h1>Legacy UI Backup Not Found</h1>"
 
 
 @app.on_event("startup")
