@@ -1,16 +1,13 @@
 # MULTI-AGENT SYSTEM (MAS) ARCHITECTURE & VERIFICATION AUDIT
-# KIẾN TRÚC HỆ THỐNG ĐA TÁC TỬ (MAS) & BÁO CÁO KIỂM TOÁN HỆ THỐNG
 
-> **Project / Dự án:** Belfius ReBel × QuantumBlack (AI by McKinsey) — QTEM Data Challenge (QDC) Fall 2026  
-> **Team / Đội thi:** Team 29 — *No Fog Finance* | **Scope:** Track A (Quantitative Multi-Agent ETF Trading & Advisory System)  
-> **Version / Phiên bản:** Production v2.6 (Pre-Live Verified) | **Updated / Cập nhật:** 2026-12-06 *(Ready for Live Session #1: Mon 2026-12-07)*  
-> **Language Order:** [Part I — English Version](#part-i--english-version) | [Part II — Phiên Bản Tiếng Việt](#part-ii--phiên-bản-tiếng-việt)
+> **Project:** Belfius ReBel × QuantumBlack (AI by McKinsey) — QTEM Data Challenge (QDC) Fall 2026  
+> **Team:** Team 29 — *No Fog Finance* | **Scope:** Track A (Quantitative Multi-Agent ETF Trading & Advisory System)  
+> **Version:** Production v2.6 (Pre-Live Verified) | **Updated:** 2026-12-06 *(Ready for Live Session #1: Mon 2026-12-07)*  
+
 
 ---
 
-# PART I — ENGLISH VERSION
-
-## Table of Contents (English)
+## Table of Contents
 1. [Executive System Overview & Orchestration Topology](#1-executive-system-overview--orchestration-topology)
 2. [Module Inventory & Data Contracts](#2-module-inventory--data-contracts)
 3. [Detailed Mechanics of Each Agent](#3-detailed-mechanics-of-each-agent)

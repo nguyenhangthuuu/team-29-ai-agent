@@ -19,7 +19,8 @@ from pydantic import BaseModel, Field
 
 from src.agents.macro import HEADLINES_CACHE_FILE, THEME_KEYWORDS, LM_POSITIVE, LM_NEGATIVE, NEGATION_WORDS
 
-AUDIT_LOG_JSONL = Path("logs/news_headlines_audit.jsonl")
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+AUDIT_LOG_JSONL = PROJECT_ROOT / "logs" / "news_headlines_audit.jsonl"
 
 
 class HeadlineRecord(BaseModel):
@@ -500,6 +501,38 @@ def get_headline_audit_trail(
         as_of_dt = now_utc
 
     cutoff_dt = as_of_dt - timedelta(days=clamped_lookback)
+
+    # Auto-refresh stale disk cache for live trading windows (within 3.5 days of today)
+    # Also force-refresh automatically whenever new ETF prices were loaded more recently than the news cache.
+    is_live_window = abs((now_utc - as_of_dt).total_seconds()) < 3.5 * 86400
+    if is_live_window:
+        needs_fetch = True
+        force_due_to_new_prices = False
+        target_day = as_of_dt.strftime("%Y-%m-%d")
+        price_file = PROJECT_ROOT / "data" / "etf_prices_eur.parquet"
+        price_mtime = price_file.stat().st_mtime if price_file.exists() else 0.0
+        if HEADLINES_CACHE_FILE.exists():
+            try:
+                cached_meta = json.loads(HEADLINES_CACHE_FILE.read_text(encoding="utf-8")).get("metadata", {})
+                cached_ref = str(cached_meta.get("reference_date", ""))[:10]
+                cache_mtime = HEADLINES_CACHE_FILE.stat().st_mtime
+                age_sec = (now_utc.timestamp() - cache_mtime)
+                if price_mtime > cache_mtime:
+                    force_due_to_new_prices = True
+                elif cached_ref >= target_day and age_sec < 1800:
+                    needs_fetch = False
+            except Exception:
+                pass
+        if needs_fetch:
+            try:
+                from src.agents.macro import fetch_live_headlines
+                fetch_live_headlines(
+                    reference_date=target_day,
+                    lookback_days=clamped_lookback,
+                    force_refresh=force_due_to_new_prices,
+                )
+            except Exception:
+                pass
 
     headlines_raw = []
     seen_raw_titles = set()

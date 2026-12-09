@@ -87,6 +87,8 @@ class SimulationEngine:
                 if days_to_mon == 0:
                     days_to_mon = 3
                 end_horizon = max(end_horizon, today_dt + datetime.timedelta(days=days_to_mon))
+            elif today_dt.weekday() == 2:  # Wed evening (after EU close) -> allow selecting Thu QDC session (e.g. Thu Dec 10)
+                end_horizon = max(end_horizon, today_dt + datetime.timedelta(days=1))
             while cur_date <= end_horizon:
                 if cur_date.weekday() < 5:  # Mon-Fri only (no Saturday/Sunday)
                     dates.append(str(cur_date))

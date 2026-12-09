@@ -44,7 +44,14 @@ from src.agents.advisory_copilot import generate_etf_advise_thesis
 from src.agents.technical import (
     evaluate_all_etfs, evaluate_etf_technical, retrain_if_new_data, _TECH_SIGNALS_CACHE
 )
-from src.agents.macro import evaluate_macro_agent, fetch_market_macro_indicators, MacroBriefing
+from src.agents.macro import (
+    evaluate_macro_agent,
+    fetch_market_macro_indicators,
+    fetch_live_headlines,
+    _HEADLINES_MEMORY_CACHE,
+    _MACRO_BRIEFING_CACHE,
+    MacroBriefing,
+)
 from src.agents.macro_indicator import evaluate_macro_indicator_agent
 from src.agents.news_event import evaluate_qualitative_news_agent
 from src.agents.risk import RiskManager, RISK_PROFILES, RiskEvaluation
@@ -69,6 +76,7 @@ if WEB_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(WEB_DIR)), name="static")
 PRICE_PATH = str(PROJECT_ROOT / "data" / "etf_prices_eur.parquet")
 _prices_df: Optional[pd.DataFrame] = None
+_prices_mtime: float = 0.0
 
 # Institutional Simulation Engine & Unified LangGraph Pipeline Singletons
 sim_engine = SimulationEngine(price_path=PRICE_PATH)
@@ -82,14 +90,40 @@ _last_signals: Optional[Dict[str, Any]] = None
 _last_macro: Optional[Any] = None
 
 
-def get_market_data() -> pd.DataFrame:
-    global _prices_df
-    if _prices_df is None or _prices_df.empty:
-        if os.path.exists(PRICE_PATH):
+def get_market_data(auto_refresh_news: bool = True) -> pd.DataFrame:
+    """
+    Loads `data/etf_prices_eur.parquet` into memory and automatically detects on-disk updates.
+    Whenever a newer price file is loaded while the server is running (e.g. CLI `data_loader.py`
+    or `git pull`), invalidates dependent caches and automatically refreshes live financial news
+    up through Trading Day T.
+    """
+    global _prices_df, _prices_mtime
+    disk_exists = os.path.exists(PRICE_PATH)
+    disk_mtime = os.path.getmtime(PRICE_PATH) if disk_exists else 0.0
+    disk_updated = disk_exists and _prices_mtime > 0.0 and disk_mtime > _prices_mtime
+
+    if _prices_df is None or _prices_df.empty or disk_updated:
+        if disk_exists:
             df = pd.read_parquet(PRICE_PATH)
             if not isinstance(df.index, pd.DatetimeIndex):
                 df.index = pd.to_datetime(df.index)
             _prices_df = df.sort_index()
+            _prices_mtime = disk_mtime
+
+            if disk_updated:
+                sim_engine._load_prices()
+                if "_REBALANCE_RESPONSE_CACHE" in globals():
+                    _REBALANCE_RESPONSE_CACHE.clear()
+                _TECH_SIGNALS_CACHE.clear()
+                _HEADLINES_MEMORY_CACHE.clear()
+                _MACRO_BRIEFING_CACHE.clear()
+                if auto_refresh_news:
+                    try:
+                        today_str = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+                        news_ref_date = max(today_str, sim_engine.current_trading_date)
+                        fetch_live_headlines(reference_date=news_ref_date, lookback_days=5, force_refresh=True)
+                    except Exception:
+                        pass
         else:
             _prices_df = pd.DataFrame()
     return _prices_df
@@ -383,18 +417,22 @@ def refresh_market_data():
       3. Clears stale Rebalance and Technical Signal caches.
       4. Checks and retrains walk-forward Random Forest model if new closing dates arrived.
     """
-    global _prices_df
+    global _prices_df, _prices_mtime
     try:
-        run_data_loader_pipeline()
+        # News refresh is executed right after advancing sim_engine.current_trading_date below
+        run_data_loader_pipeline(refresh_news=False)
 
         # Reload parquet into memory and sync SimulationEngine
         _prices_df = None
-        df = get_market_data()
+        _prices_mtime = 0.0
+        df = get_market_data(auto_refresh_news=False)
         sim_engine._load_prices()
 
         # Invalidate all dependent caches
         _REBALANCE_RESPONSE_CACHE.clear()
         _TECH_SIGNALS_CACHE.clear()
+        _HEADLINES_MEMORY_CACHE.clear()
+        _MACRO_BRIEFING_CACHE.clear()
 
         latest_market_date = str(df.index.max().date()) if not df.empty else sim_engine.as_of_market_date
         retrained, ml_msg, _ = retrain_if_new_data(df, force=False) if not df.empty else (False, "No data", {})
@@ -405,6 +443,23 @@ def refresh_market_data():
             sim_engine.current_trading_date, sim_engine.as_of_market_date = sim_engine.resolve_dates(avail_dates[-1])
             sim_engine._save_state()
 
+        # Automatically refresh live financial news headlines up through Trading Day T
+        today_str = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+        news_ref_date = max(today_str, sim_engine.current_trading_date)
+        news_count = 0
+        try:
+            hl_items, _ = fetch_live_headlines(reference_date=news_ref_date, lookback_days=5, force_refresh=True)
+            news_count = len(hl_items)
+        except Exception:
+            pass
+
+        try:
+            from src.agents.news_event import get_central_bank_artifact
+            get_central_bank_artifact("FED", reference_date=news_ref_date)
+            get_central_bank_artifact("ECB", reference_date=news_ref_date)
+        except Exception:
+            pass
+
         log_event(
             event_type="MARKET_DATA_REFRESHED",
             node_name="data_pipeline",
@@ -413,6 +468,8 @@ def refresh_market_data():
                 "sessions": len(df),
                 "etf_count": int(df.shape[1]) if not df.empty else 0,
                 "ml_retrained": retrained,
+                "news_headlines_refreshed": news_count,
+                "news_reference_date": news_ref_date,
             },
         )
         return {
@@ -424,13 +481,70 @@ def refresh_market_data():
             "etf_count": int(df.shape[1]) if not df.empty else 0,
             "ml_retrained": retrained,
             "ml_message": ml_msg,
+            "news_headlines_refreshed": news_count,
+            "news_reference_date": news_ref_date,
             "available_dates": avail_dates,
-            "message": f"Refreshed 50 EUR ETFs up to {latest_market_date} Close ({len(df)} sessions). {ml_msg}",
+            "message": f"Refreshed 50 EUR ETFs up to {latest_market_date} Close ({len(df)} sessions) & auto-updated {news_count} live news headlines through {news_ref_date}. {ml_msg}",
         }
     except Exception as e:
         import traceback
         traceback.print_exc()
         raise HTTPException(status_code=500, detail=f"Market data refresh failed: {str(e)}")
+
+
+@app.post("/api/news/refresh")
+def refresh_live_news(reference_date: Optional[str] = None, lookback_days: int = 5):
+    """
+    Force-refreshes live financial headlines (Google News RSS, Yahoo Finance, CNBC RSS)
+    up through Trading Day T and checks for updated official Fed/ECB PDFs, writing cleanly to
+    `data/news_headlines_cache.json` and `logs/news_headlines_audit.jsonl`, and clearing rebalance/macro caches.
+    """
+    try:
+        _HEADLINES_MEMORY_CACHE.clear()
+        _MACRO_BRIEFING_CACHE.clear()
+        _REBALANCE_RESPONSE_CACHE.clear()
+
+        today_str = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+        ref_dt = reference_date or max(today_str, sim_engine.current_trading_date)
+        headlines, meta = fetch_live_headlines(
+            reference_date=ref_dt,
+            lookback_days=lookback_days,
+            force_refresh=True,
+        )
+
+        # Refresh official Fed & ECB PDF archive metadata if online
+        cb_status = {}
+        try:
+            from src.agents.news_event import get_central_bank_artifact
+            fed_doc, _ = get_central_bank_artifact("FED", reference_date=ref_dt)
+            ecb_doc, _ = get_central_bank_artifact("ECB", reference_date=ref_dt)
+            cb_status = {"fed": fed_doc.title, "ecb": ecb_doc.title}
+        except Exception:
+            pass
+
+        log_event(
+            event_type="NEWS_HEADLINES_REFRESHED",
+            node_name="news_refresh_api",
+            payload={
+                "reference_date": ref_dt,
+                "total_collected": len(headlines),
+                "latest_timestamp": meta.get("latest_timestamp"),
+                "window_used": meta.get("window_used"),
+            },
+        )
+        return {
+            "success": True,
+            "reference_date": ref_dt,
+            "total_collected": len(headlines),
+            "latest_timestamp": meta.get("latest_timestamp"),
+            "window_used": meta.get("window_used"),
+            "central_banks": cb_status,
+            "message": f"Fetched {len(headlines)} fresh headlines (window: {meta.get('window_used')}, latest: {str(meta.get('latest_timestamp', ''))[:16]} UTC).",
+        }
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        raise HTTPException(status_code=500, detail=f"Live news refresh failed: {str(e)}")
 
 
 @app.post("/api/export/order-ticket")
@@ -872,8 +986,9 @@ def run_rebalance(req: RebalanceRequest):
             q_macro = None
 
         try:
+            # Qualitative news/events have 0% optimizer weight (HITL-only), so they include Trading Day T
             q_news = evaluate_qualitative_news_agent(
-                as_of_date=as_of_date,
+                as_of_date=t_date,
                 us_2y_5d_bps=q_macro.us_2y_5d_bps if q_macro else None,
                 eur_2y_5d_bps=q_macro.eur_2y_5d_bps if q_macro else None,
                 use_llm=False,
@@ -1042,7 +1157,9 @@ def run_rebalance(req: RebalanceRequest):
         }
 
         # 5. Audited 5-Day Headlines with Real Sources and Clickable URLs
-        audit_df = get_headline_audit_trail(lookback_days=5, as_of_date=as_of_date, limit=None)
+        # News carries 0% optimizer weight (HITL-only), so allow headlines through Trading Day T
+        # (including overnight and trading-morning news) while quantitative models remain <= T-1.
+        audit_df = get_headline_audit_trail(lookback_days=5, as_of_date=t_date, limit=None)
         headlines_out = []
         if not audit_df.empty:
             for _, row in audit_df.iterrows():
@@ -1080,8 +1197,8 @@ def run_rebalance(req: RebalanceRequest):
             cash_reserve=proposal.cash_weight_pct
         )
 
-        min_pub = audit_df['published_at'].min()[:10] if not audit_df.empty and 'published_at' in audit_df.columns else as_of_date
-        max_pub = audit_df['published_at'].max()[:10] if not audit_df.empty and 'published_at' in audit_df.columns else as_of_date
+        min_pub = audit_df['published_at'].min()[:10] if not audit_df.empty and 'published_at' in audit_df.columns else t_date
+        max_pub = audit_df['published_at'].max()[:10] if not audit_df.empty and 'published_at' in audit_df.columns else t_date
 
         response_payload = {
             "nav": round(current_nav, 2),
@@ -1205,7 +1322,9 @@ def run_rebalance(req: RebalanceRequest):
             },
             "headlines": headlines_out,
             "headline_window": {
-                "as_of_date": as_of_date,
+                "as_of_date": t_date,
+                "trading_date": t_date,
+                "market_as_of_date": as_of_date,
                 "date_range": f"{min_pub} to {max_pub}",
                 "total_headlines": len(headlines_out),
                 "sync_frequency": "HOURLY (0:00 - 23:00 CET)" if sim_engine.mode == "PRACTICE_LIVE" else "DAILY (0:00 CET)"

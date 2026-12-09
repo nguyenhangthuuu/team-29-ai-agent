@@ -425,7 +425,17 @@ class PortfolioManagerAgent:
             reverse=True
         )
 
-        # 3. Dynamic Correlation-Aware Top-5 Candidate Selection (Method C: Soft Penalty + Dynamic Hard Ceiling)
+        # 3. Dynamic Correlation-Aware Candidate Selection
+        # Basket Policy:
+        #   - Day 1 (100% cash, no existing holdings): deploy top 5 ETFs immediately within QDC's 5-order cap
+        #     so capital is put to work without 40% idle cash drag.
+        #   - Sessions 2+ (existing holdings): expand target basket up to MAX_BASKET_SIZE = 8 ETFs across
+        #     all 3 risk profiles (CONSERVATIVE, MODERATE, AGGRESSIVE), allowing partial trims & smooth growth.
+        MAX_DAILY_ORDERS = 5
+        MAX_BASKET_SIZE = getattr(self.risk_manager, "max_basket_size", 8)
+        held_values = self._extract_current_holdings_eur(current_holdings, starting_capital_eur)
+        target_basket_n = MAX_DAILY_ORDERS if not held_values else MAX_BASKET_SIZE
+
         stress_prob = float(getattr(macro_briefing, "stress_probability", 0.35) or 0.35)
         corr_bounds = self.risk_manager.compute_dynamic_corr_bounds(
             as_of_date=eval_as_of, window=60, stress_probability=stress_prob
@@ -468,13 +478,15 @@ class PortfolioManagerAgent:
         # Max ETFs from the same theme before hitting max_theme_weight cap (e.g. 2 for 35% / 18%)
         max_per_theme = max(1, int(np.ceil(self.risk_manager.max_theme_weight / max(0.05, max_single_cap))))
 
-        def _can_select_candidate(ticker: str, corr_limit: float) -> bool:
+        def _can_select_candidate(ticker: str, corr_limit: float, min_conv: Optional[float] = None) -> bool:
             if ticker in excluded_tickers or ticker in selected_tickers:
+                return False
+            if min_conv is not None and convictions.get(ticker, -1.0) < min_conv:
                 return False
             meta = self.meta_map.get(ticker)
             if not meta:
                 return False
-            # Volatility Drag & Leveraged Slot Guard: never waste a Top-5 slot on a leveraged ETF that RiskManager would zero out
+            # Volatility Drag & Leveraged Slot Guard: never waste a slot on a leveraged ETF that RiskManager would zero out
             if meta.is_leveraged_or_short and ((not allow_leveraged) or (lev_count >= max_lev_slots)):
                 return False
             # In Conservative profile, filter out highly speculative/crypto assets
@@ -489,11 +501,11 @@ class PortfolioManagerAgent:
                 return False
             return True
 
-        def _greedy_pick_until(target_n: int):
+        def _greedy_pick_until(target_n: int, min_conv: Optional[float] = None):
             nonlocal lev_count
             for corr_limit in (MAX_PAIRWISE_CORR, FALLBACK_PAIRWISE_CORR):
                 while len(selected_tickers) < target_n:
-                    eligible = [t for t, _ in sorted_candidates if _can_select_candidate(t, corr_limit)]
+                    eligible = [t for t, _ in sorted_candidates if _can_select_candidate(t, corr_limit, min_conv=min_conv)]
                     if not eligible:
                         break
                     # Method C: Maximize Conviction - lambda(stress) * max(0, max_corr - 0.50)
@@ -506,9 +518,12 @@ class PortfolioManagerAgent:
                 if len(selected_tickers) >= target_n:
                     break
 
-        _greedy_pick_until(4)
+        # Pick core 4 slots first, then expand slots 5..target_basket_n-1 with viable candidates (>= -0.02 conviction)
+        _greedy_pick_until(min(4, target_basket_n - 1))
+        if target_basket_n > 5:
+            _greedy_pick_until(target_basket_n - 1, min_conv=-0.02)
 
-        # 4. Regime-Matched Defensive / Safe-Haven Pool for 5th Asset
+        # 4. Regime-Matched Defensive / Safe-Haven Pool for Final Slot
         # CRITICAL: Stagflation & Hawkish Repricing EXCLUDE long-duration bonds (US TREASURY 20Y / EUR GOVT BOND)!
         if regime == "STAGFLATION":
             defensive_pool = [
@@ -538,7 +553,7 @@ class PortfolioManagerAgent:
                 if "OVERNIGHT CASH" not in selected_tickers and "OVERNIGHT CASH" not in excluded_tickers:
                     selected_tickers.append("OVERNIGHT CASH")
         else:
-            _greedy_pick_until(5)
+            _greedy_pick_until(target_basket_n, min_conv=(-0.02 if target_basket_n > 5 else None))
 
             if len(selected_tickers) < 5:
                 for t in defensive_pool:
@@ -546,7 +561,7 @@ class PortfolioManagerAgent:
                         selected_tickers.append(t)
                         break
 
-        selected_tickers = selected_tickers[:5]
+        selected_tickers = selected_tickers[:target_basket_n]
 
         # 5. Inverse-Volatility Conviction Sizing (Risk Parity) with Risk-Budget Caps & Water-Filling
         asset_vols_map = self.risk_manager.get_asset_volatilities(
@@ -606,12 +621,11 @@ class PortfolioManagerAgent:
             raw_weights = {}
 
         ideal_risk_eval = self.risk_manager.evaluate_portfolio(
-            raw_weights, order_count=len(raw_weights), as_of_date=eval_as_of
+            raw_weights, order_count=min(len(raw_weights), MAX_DAILY_ORDERS), as_of_date=eval_as_of
         )
         ideal_weights = ideal_risk_eval.adjusted_weights if not ideal_risk_eval.is_approved else raw_weights
 
-        # 6. NET PORTFOLIO TRANSITION ENGINE (Explicit SELL + BUY <= 5 Orders, Zero Silent Liquidation)
-        held_values = self._extract_current_holdings_eur(current_holdings, starting_capital_eur)
+        # 6. NET PORTFOLIO TRANSITION ENGINE (Explicit SELL + BUY <= 5 Orders, Max 8 ETFs Held, Zero Silent Liquidation)
         total_held_eur = sum(held_values.values())
         nav_eur = max(float(starting_capital_eur), total_held_eur)
         current_cash_eur = max(0.0, nav_eur - total_held_eur)
@@ -628,11 +642,11 @@ class PortfolioManagerAgent:
         held_untouched: List[str] = []
 
         if not held_values:
-            # --- CASE A: Clean Initial Deployment (Day 1, 100% Cash) ---
+            # --- CASE A: Clean Initial Deployment (Option B: Day 1 deploys top 5 ETFs within 5-order cap) ---
             final_weights = dict(ideal_weights)
             for ticker in selected_tickers:
                 weight = final_weights.get(ticker, 0.0)
-                if weight <= 0.001 or len(proposed_orders) >= 5:
+                if weight <= 0.001 or len(proposed_orders) >= MAX_DAILY_ORDERS:
                     continue
                 amount_eur = round(nav_eur * weight, 2)
                 vol_tag = f"σ60d={asset_vols_map.get(ticker, 0.20)*100:.1f}%"
@@ -645,14 +659,16 @@ class PortfolioManagerAgent:
                         rationale=f"[INITIAL ENTRY | InvVol {vol_tag}] {_get_tech_summary(ticker)}"
                     )
                 )
-            post_trade_weights = dict(final_weights)
+            post_trade_weights = {
+                o.ticker: round(o.estimated_amount_eur / max(1.0, nav_eur), 4)
+                for o in proposed_orders
+            }
             risk_eval = self.risk_manager.evaluate_portfolio(
                 post_trade_weights, order_count=len(proposed_orders), as_of_date=eval_as_of
             )
-            actual_cash_reserve = round((1.0 - sum(post_trade_weights.values())) * 100, 1)
+            actual_cash_reserve = round(max(0.0, (1.0 - sum(post_trade_weights.values())) * 100), 1)
         else:
-            # --- CASE B: Active Portfolio Transition (Sessions 2-5) ---
-            MAX_DAILY_ORDERS = 5
+            # --- CASE B: Active Portfolio Transition (Sessions 2+, up to MAX_BASKET_SIZE = 8 ETFs) ---
             MIN_TRADE_WEIGHT = 0.03
             MIN_TRADE_EUR = max(150.0, nav_eur * 0.015)
             # Institutional Passive Drift Control Band (UCITS / Belfius Re=Bel):
@@ -927,13 +943,27 @@ class PortfolioManagerAgent:
                         peers.append(bt)
                 return peers
 
-            # Step B2: Deploy existing excess cash (1 order slot per BUY, ranked by diversification-adjusted conviction)
+            def _current_held_tickers(exclude_full_exit_tkr: Optional[str] = None) -> set:
+                """Exact count of ETFs that will remain held post-trade (enforces <= MAX_BASKET_SIZE = 8)."""
+                full_exits = {s["ticker"] for s in selected_sells if s.get("full_exit")}
+                held_now = {
+                    t for t, v in projected_after_single.items()
+                    if v > 1.0 and t not in full_exits and t != exclude_full_exit_tkr
+                }
+                held_now.update(used_buy_tickers)
+                return held_now
+
+            # Step B2: Deploy existing excess cash (1 order slot per BUY, strictly respecting <= MAX_BASKET_SIZE = 8)
             remaining_buys = [b for b in buy_candidates if b["ticker"] not in used_buy_tickers]
             deferred_buys: List[Dict[str, Any]] = []
             while slots_left > 0 and (projected_cash - target_cash_eur) >= MIN_TRADE_EUR and remaining_buys:
                 peers_now = _current_active_peers()
+                held_now_set = _current_held_tickers()
                 remaining_buys.sort(key=lambda x: _adj_buy_conviction(x, peers_now), reverse=True)
                 b = remaining_buys.pop(0)
+                if b["is_new"] and len(held_now_set) >= MAX_BASKET_SIZE:
+                    deferred_buys.append(b)
+                    continue
                 if _breaches_active_corr(b["ticker"], b["is_new"], peers_now):
                     deferred_buys.append(b)
                     continue
@@ -944,19 +974,25 @@ class PortfolioManagerAgent:
                     projected_cash -= deploy_eur
                     slots_left -= 1
 
-            # Restore deferred buys for Step B3 (they may become eligible once their correlated twin is sold!)
+            # Restore deferred buys for Step B3 (they may become eligible once a twin or 8th ETF is fully exited!)
             remaining_buys = sorted(
                 remaining_buys + deferred_buys, key=lambda x: x["conviction"], reverse=True
             )
 
-            # Step B3: Alpha-positive rotation pairs (1 SELL + 1 BUY = 2 slots, using diversification-adjusted conviction)
+            # Step B3: Alpha-positive rotation / partial-trim expansion pairs (1 SELL + 1 BUY = 2 slots)
+            # - If held_count < 8: allows pairing a partial trim (full_exit=False) with a new ETF (#6..#8).
+            # - If held_count == 8: new-entry BUY requires a full_exit=True SELL so holdings never exceed 8.
             while slots_left >= 2 and remaining_vol_sells and remaining_buys:
                 s = remaining_vol_sells[0]
-                peers_after_sell = _current_active_peers(exclude_tkr=s["ticker"])
-                # Pick highest diversification-adjusted buy that clears swap hurdle and dynamic hard corr cap
+                excl_tkr = s["ticker"] if s.get("full_exit") else None
+                peers_after_sell = _current_active_peers(exclude_tkr=excl_tkr)
+                held_after_sell = _current_held_tickers(exclude_full_exit_tkr=excl_tkr)
+                # Pick highest diversification-adjusted buy that clears swap hurdle, dynamic corr cap & 8-ETF basket cap
                 best_idx = None
                 best_adj = -1e9
                 for idx_b, b in enumerate(remaining_buys):
+                    if b["is_new"] and len(held_after_sell) >= MAX_BASKET_SIZE:
+                        continue
                     if _breaches_active_corr(b["ticker"], b["is_new"], peers_after_sell):
                         continue
                     adj_c = _adj_buy_conviction(b, peers_after_sell)
@@ -976,11 +1012,16 @@ class PortfolioManagerAgent:
                 else:
                     break
 
-            # Step B4: Use leftover single slot if excess cash remains for another top BUY, or exit a clearly bearish incumbent
+            # Step B4: Use leftover single slot if excess cash remains for another top BUY (respecting <= 8 ETFs), or exit bearish incumbent
             if slots_left == 1:
                 peers_b4 = _current_active_peers()
+                held_b4 = _current_held_tickers()
                 eligible_b4 = sorted(
-                    [b for b in remaining_buys if not _breaches_active_corr(b["ticker"], b["is_new"], peers_b4)],
+                    [
+                        b for b in remaining_buys
+                        if (not b["is_new"] or len(held_b4) < MAX_BASKET_SIZE)
+                        and not _breaches_active_corr(b["ticker"], b["is_new"], peers_b4)
+                    ],
                     key=lambda x: _adj_buy_conviction(x, peers_b4),
                     reverse=True,
                 )

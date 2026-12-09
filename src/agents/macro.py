@@ -440,16 +440,18 @@ def parse_timeframe_window(
 
 def fetch_live_headlines(
     reference_date: Optional[str] = None,
-    lookback_days: int = 5
+    lookback_days: int = 5,
+    force_refresh: bool = False,
 ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
     """
     Ingests headlines strictly within [T - lookback_days, T].
     Strict zero lookahead bias: Rejects any item where publication timestamp > T.
     For historical backtesting dates, seamlessly integrates date-consistent backtest news.
+    When `force_refresh=True`, bypasses in-memory and disk TTL caches to poll live RSS feeds immediately.
     """
     cache_key = f"{reference_date}_{lookback_days}"
     now_ts = time.time()
-    if cache_key in _HEADLINES_MEMORY_CACHE and (now_ts - _HEADLINES_MEMORY_CACHE[cache_key][0] < 900):
+    if (not force_refresh) and cache_key in _HEADLINES_MEMORY_CACHE and (now_ts - _HEADLINES_MEMORY_CACHE[cache_key][0] < 900):
         return _HEADLINES_MEMORY_CACHE[cache_key][1]
 
     HEADLINES_CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
@@ -461,7 +463,7 @@ def fetch_live_headlines(
     is_live_window = (now - end_dt).total_seconds() < 3 * 86400
 
     # Strict Anti-Lookahead Disk Cache Check: only reuse disk cache for live windows matching exact reference_date
-    if is_live_window and HEADLINES_CACHE_FILE.exists():
+    if (not force_refresh) and is_live_window and HEADLINES_CACHE_FILE.exists():
         try:
             mtime = HEADLINES_CACHE_FILE.stat().st_mtime
             if (now_ts - mtime) < 1800:
@@ -587,6 +589,8 @@ def fetch_live_headlines(
             except Exception:
                 pass
 
+    live_fetched_count = len(raw_headlines)
+
     # If collected headlines are fewer than 15 (e.g. backtesting date or offline),
     # first check persistent audit log for historical items in [start_dt, end_dt]
     if len(raw_headlines) < 15:
@@ -608,6 +612,7 @@ def fetch_live_headlines(
                                     raw_headlines.append({
                                         "source": h.get("source", "Historical Wire"),
                                         "title": h.get("title", ""),
+                                        "article_url": h.get("article_url", "https://www.reuters.com/markets"),
                                         "dt": h_dt,
                                         "pub_date": h_dt.isoformat()
                                     })
@@ -660,8 +665,9 @@ def fetch_live_headlines(
         "total_collected": len(deduped_headlines)
     }
 
-    # Save snapshot to cache if recent
-    if is_live_window:
+    # Save snapshot to disk cache only when fresh live RSS headlines were actually fetched
+    # (prevents offline/sandbox runs from overwriting a valid live cache with synthetic items)
+    if is_live_window and live_fetched_count > 0:
         try:
             cache_payload = {
                 "metadata": metadata,

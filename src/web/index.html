@@ -403,9 +403,14 @@
         <div class="p-5 border-b border-dark-border flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 class="text-sm font-bold text-white">5-Day Financial News Stream (HITL Awareness)</h2>
-            <p class="text-xs text-dark-muted">Click publisher badges to verify source reporting. Strictly bounded ≤ T-1.</p>
+            <p class="text-xs text-dark-muted">Click publisher badges to verify source reporting. Includes Trading Day T news (0% optimizer weight — HITL only); auto-updates when new prices load.</p>
           </div>
-          <span class="text-xs text-dark-muted tnum" id="news-window-meta">0 articles</span>
+          <div class="flex items-center gap-3">
+            <span class="text-xs text-dark-muted tnum" id="news-window-meta">0 articles</span>
+            <button onclick="refreshLiveNews()" id="btn-refresh-news" class="px-3 py-1.5 rounded-lg border border-amber-500/40 bg-amber-950/40 hover:bg-amber-900/50 text-amber-300 text-xs font-medium transition">
+              Refresh News
+            </button>
+          </div>
         </div>
         <div class="overflow-x-auto max-h-96">
           <table class="w-full text-left text-xs">
@@ -483,6 +488,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=260"></script>
+  <script src="/static/app.js?v=262"></script>
 </body>
 </html>

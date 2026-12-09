@@ -879,6 +879,88 @@ def test_dynamic_method_c_correlation_bounds_adapt_to_regime_and_stress():
     assert b_quiet["soft_floor"] == 0.50
 
 
+def test_option_b_eight_etf_basket_limit_across_all_three_profiles():
+    """
+    Verifies Option B 8-ETF Basket Limit across CONSERVATIVE, MODERATE, and AGGRESSIVE:
+      1. Day 1 (100% cash) deploys into Top 5 ETFs within QDC's 5-order cap.
+      2. Session 2+ expands cleanly from 5 -> up to 8 ETFs (e.g. deploying CONSERVATIVE's
+         remaining excess cash into ETFs #6-#7) while staying strictly <= 8 holdings.
+      3. Holding 8 ETFs + excess cash + strong 9th candidate NEVER breaches 8 ETFs without
+         a full exit; RiskManager rejects 9-ETF portfolios on all 3 profiles.
+    """
+    for prof in ("CONSERVATIVE", "MODERATE", "AGGRESSIVE"):
+        rm_p = RiskManager(risk_profile=prof)
+        assert rm_p.max_basket_size == 8
+        nine_weights = {
+            "WORLD MIN VOL": 0.08, "STAPLES": 0.08, "HEALTH CARE": 0.08,
+            "GOLD": 0.08, "DEFENSE": 0.08, "EUROPE 600": 0.08,
+            "JAPAN": 0.08, "BEL 20": 0.08, "WORLD ENERGY": 0.08,
+        }
+        ev_9 = rm_p.evaluate_portfolio(nine_weights, order_count=1, as_of_date="2026-12-04")
+        assert ev_9.is_approved is False, f"{prof} should reject 9-ETF portfolio!"
+        assert any("Basket Size Breach" in v for v in ev_9.violations)
+
+    # Session 2 CONSERVATIVE expansion: 5 ETFs @ €1,200 (60% invested, 40% cash vs 20% target) -> adds #6..#7 (<= 8)
+    rm_c = RiskManager(risk_profile="CONSERVATIVE")
+    pm_c = PortfolioManagerAgent(risk_manager=rm_c)
+    cons_holdings = {
+        "WORLD MIN VOL": {"ticker": "WORLD MIN VOL", "shares": 16.0, "market_value": 1200.0},
+        "STAPLES": {"ticker": "STAPLES", "shares": 22.0, "market_value": 1200.0},
+        "HEALTH CARE": {"ticker": "HEALTH CARE", "shares": 19.0, "market_value": 1200.0},
+        "GOLD": {"ticker": "GOLD", "shares": 18.0, "market_value": 1200.0},
+        "DEFENSE": {"ticker": "DEFENSE", "shares": 24.0, "market_value": 1200.0},
+    }
+    tech_exp = {
+        t: {"composite_score": 0.28, "rf_probability": 0.64, "trend": "BULLISH", "summary_reason": "core"}
+        for t in ["WORLD MIN VOL", "STAPLES", "HEALTH CARE", "GOLD", "DEFENSE", "BEL 20", "JAPAN", "WORLD ENERGY", "OVERNIGHT CASH"]
+    }
+    macro_n = _dummy_macro("NEUTRAL")
+    macro_n.theme_macro_tilts = {k: 0.15 for k in macro_n.theme_macro_tilts}
+    prop_exp, ev_exp = pm_c.construct_portfolio(
+        trading_date="2026-12-10",
+        tech_signals=tech_exp,
+        macro_briefing=macro_n,
+        starting_capital_eur=10000.0,
+        risk_profile="CONSERVATIVE",
+        current_holdings=cons_holdings,
+        as_of_date="2026-12-04",
+        skip_llm_memo=True,
+    )
+    new_buys = [o.ticker for o in prop_exp.orders if o.action == "BUY" and o.ticker not in cons_holdings]
+    assert len(new_buys) >= 1, f"Expected CONSERVATIVE Session 2 to expand beyond 5 ETFs using excess cash, got: {prop_exp.orders}"
+    assert len(cons_holdings) + len(new_buys) <= 8
+    assert ev_exp.is_approved is True, f"Expanded CONSERVATIVE portfolio rejected: {ev_exp.violations}"
+
+    # Already at 8 ETFs + €2,000 excess cash + 9th ETF candidate -> MUST NOT exceed 8 holdings
+    rm_m = RiskManager(risk_profile="MODERATE")
+    pm_m = PortfolioManagerAgent(risk_manager=rm_m)
+    eight_holdings = {
+        t: {"ticker": t, "shares": 15.0, "market_value": 1000.0}
+        for t in ["WORLD MIN VOL", "STAPLES", "HEALTH CARE", "GOLD", "DEFENSE", "BEL 20", "JAPAN", "WORLD ENERGY"]
+    }
+    tech_9 = dict(tech_exp)
+    tech_9["BRAZIL"] = {"composite_score": 0.30, "rf_probability": 0.65, "trend": "BULLISH", "summary_reason": "9th candidate"}
+    prop_8, ev_8 = pm_m.construct_portfolio(
+        trading_date="2026-12-10",
+        tech_signals=tech_9,
+        macro_briefing=macro_n,
+        starting_capital_eur=10000.0,
+        risk_profile="MODERATE",
+        current_holdings=eight_holdings,
+        as_of_date="2026-12-04",
+        skip_llm_memo=True,
+    )
+    assert ev_8.is_approved is True, f"8-ETF portfolio rejected: {ev_8.violations}"
+    # Verify post-trade holdings count never exceeded 8
+    held_post = set(eight_holdings.keys())
+    for o in prop_8.orders:
+        if o.action == "SELL" and o.estimated_amount_eur >= 980.0:
+            held_post.discard(o.ticker)
+        elif o.action == "BUY":
+            held_post.add(o.ticker)
+    assert len(held_post) <= 8, f"Exceeded 8-ETF cap: {held_post}"
+
+
 if __name__ == "__main__":
     test_fns = [v for k, v in list(globals().items()) if k.startswith("test_") and callable(v)]
     passed = 0

@@ -5,11 +5,14 @@ Downloads official EUR closing prices directly from Xetra (.DE), Euronext Brusse
 and Euronext Milan (.MI) — no FX conversion applied (QDC FAQ Q2 & Q10).
 Includes data-quality sanity checks for missing series and abnormal split jumps.
 """
+from datetime import datetime, timezone
 import yfinance as yf
 import pandas as pd
 import numpy as np
 from pathlib import Path
 from src.pipeline.etf_universe import ETF_UNIVERSE
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
 def fetch_and_normalize_prices(period: str = "3y") -> pd.DataFrame:
@@ -128,9 +131,13 @@ def compute_quant_features(prices: pd.DataFrame, window: int = 60):
     }
 
 
-def run_pipeline():
-    """Main execution entry point for Task 1 Data Pipeline."""
-    data_dir = Path("data")
+def run_pipeline(refresh_news: bool = True):
+    """
+    Main execution entry point for Task 1 Data Pipeline.
+    Downloads latest EUR ETF closing prices, computes quant features, and (when `refresh_news=True`)
+    automatically refreshes live financial news headlines up through Trading Day T.
+    """
+    data_dir = PROJECT_ROOT / "data"
     data_dir.mkdir(exist_ok=True)
 
     prices = fetch_and_normalize_prices(period="3y")
@@ -145,7 +152,22 @@ def run_pipeline():
     print("\nTask 1 Pipeline successfully executed!")
     print(f"Data range: {prices.index[0].date()} to {prices.index[-1].date()} ({len(prices)} sessions)")
     print(f"Total ETFs loaded: {prices.shape[1]}/50")
-    print("Files saved in ./data/ directory.")
+    print(f"Files saved in {data_dir} directory.")
+
+    if refresh_news:
+        try:
+            from src.agents.macro import fetch_live_headlines
+            today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+            next_bday = (prices.index[-1] + pd.offsets.BDay(1)).strftime("%Y-%m-%d") if not prices.empty else today_str
+            news_ref_date = max(today_str, next_bday)
+            headlines, meta = fetch_live_headlines(
+                reference_date=news_ref_date,
+                lookback_days=5,
+                force_refresh=True,
+            )
+            print(f"Live news auto-refreshed: {len(headlines)} headlines (window: {meta.get('window_used')}).")
+        except Exception as e:
+            print(f"Live news auto-refresh skipped (offline/unavailable): {e}")
 
 
 if __name__ == "__main__":

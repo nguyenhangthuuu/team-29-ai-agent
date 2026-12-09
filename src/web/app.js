@@ -938,10 +938,43 @@ async function refreshMarketPrices() {
   try {
     const res = await fetch('/api/data/refresh', { method: 'POST' });
     if (!res.ok) throw new Error(await res.text());
-    showToast('Market prices refreshed cleanly.', 'success');
+    const data = await res.json();
+    if (Array.isArray(data.available_dates) && data.available_dates.length > 0) {
+      const sortedDesc = [...data.available_dates].sort().reverse();
+      state.availableDates = sortedDesc;
+      if (data.current_trading_date) {
+        state.tradingDate = data.current_trading_date;
+      }
+      const recentDates = sortedDesc.slice(0, 60);
+      if (state.tradingDate && !recentDates.includes(state.tradingDate)) {
+        recentDates.unshift(state.tradingDate);
+      }
+      const sel = document.getElementById('header-date-select');
+      if (sel) {
+        sel.innerHTML = recentDates
+          .map((dt) => `<option value="${dt}" ${dt === state.tradingDate ? 'selected' : ''}>${dt}</option>`).join('');
+      }
+    }
+    showToast(data.message || 'Market prices & live news refreshed cleanly.', 'success');
+    await loadUniverseStats(data.as_of_market_date || null);
     await fetchRebalance();
   } catch (err) {
     showToast(`Price refresh notice: ${err.message}`, 'error');
+  } finally {
+    setLoading(false);
+  }
+}
+
+async function refreshLiveNews() {
+  setLoading(true);
+  try {
+    const res = await fetch('/api/news/refresh', { method: 'POST' });
+    if (!res.ok) throw new Error(await res.text());
+    const data = await res.json();
+    showToast(data.message || 'Live news headlines refreshed.', 'success');
+    await fetchRebalance();
+  } catch (err) {
+    showToast(`News refresh notice: ${err.message}`, 'error');
   } finally {
     setLoading(false);
   }

@@ -86,6 +86,7 @@ class RiskManager:
         self.risk_profile = risk_profile.upper() if risk_profile.upper() in RISK_PROFILES else "MODERATE"
         self._apply_profile_parameters(self.risk_profile)
         self.max_daily_orders: int = 5
+        self.max_basket_size: int = 8  # Institutional portfolio cap: max 8 ETFs held across all 3 profiles
         self.meta_map: Dict[str, ETFMeta] = {etf.ticker: etf for etf in ETF_UNIVERSE}
 
         # Resolve returns matrix anchored to PROJECT_ROOT (immune to working-directory changes)
@@ -156,6 +157,12 @@ class RiskManager:
         if effective_order_count > self.max_daily_orders:
             violations.append(
                 f"Order Count Breach: Proposed {effective_order_count} daily orders, exceeding maximum limit of {self.max_daily_orders} daily orders."
+            )
+
+        # 2b. Maximum Basket Size Check (Max 8 ETFs held simultaneously across Conservative, Moderate & Aggressive)
+        if len(clean_weights) > self.max_basket_size:
+            violations.append(
+                f"Basket Size Breach: Portfolio holds {len(clean_weights)} ETFs, exceeding maximum limit of {self.max_basket_size} ETFs."
             )
 
         # 3. Total Capital & Cash Reserve Check
@@ -310,7 +317,7 @@ class RiskManager:
         is_approved = len(violations) == 0
 
         # 8. Auto-Rebalance to Limits (Projection onto Compliant Polytope incl. Theme Cap & Hard VaR Scaling)
-        max_h = self.max_daily_orders if order_count is None else None
+        max_h = self.max_daily_orders if order_count is None else self.max_basket_size
         adjusted_weights = (
             self.auto_rebalance_to_limits(
                 clean_weights,
