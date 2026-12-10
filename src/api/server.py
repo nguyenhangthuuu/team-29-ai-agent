@@ -728,14 +728,24 @@ def export_belfius_order_ticket(req: OrderTicketRequest):
 
 
 @app.get("/api/etf/universe-stats")
-def get_etf_universe_statistics(as_of_date: Optional[str] = None):
+def get_etf_universe_statistics(
+    as_of_date: Optional[str] = None,
+    trading_date: Optional[str] = None,
+):
     """
-    Computes institutional statistics for all 50 ETFs as of as_of_date Close (default: T-1 Close).
+    Computes institutional statistics for all 50 ETFs as of as_of_date Close (default: T-1 Close),
+    including price change since the previous QDC trading window (Mon/Thu).
     Official update timestamp: 0:00 CET.
     """
     df = get_market_data()
-    target_as_of = as_of_date or sim_engine.as_of_market_date
-    stats_data = calculate_etf_universe_stats(df, as_of_date=target_as_of)
+    if trading_date:
+        resolved_t, resolved_as_of = sim_engine.resolve_dates(trading_date)
+        target_as_of = as_of_date or resolved_as_of
+        target_trading = resolved_t
+    else:
+        target_as_of = as_of_date or sim_engine.as_of_market_date
+        target_trading = sim_engine.current_trading_date
+    stats_data = calculate_etf_universe_stats(df, as_of_date=target_as_of, trading_date=target_trading)
     return stats_data
 
 

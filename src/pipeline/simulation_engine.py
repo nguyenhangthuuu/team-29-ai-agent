@@ -75,12 +75,12 @@ class SimulationEngine:
         else:
             dates = [str(d.date()) for d in df.index]
 
-        # Ensure real-time weekday trading dates up to current system date (and next Monday if weekend) are selectable
+        # Ensure real-time weekday trading dates (Mon-Fri) across the recent 14-day window
+        # and up through current system date (or next QDC Mon/Thu session) always stay selectable,
+        # even if Yahoo Finance temporarily omits a single closing bar (e.g. during live EU hours).
         today_dt = datetime.datetime.now(datetime.timezone.utc).date()
         if dates:
             last_d = datetime.date.fromisoformat(dates[-1])
-            cur_date = last_d + datetime.timedelta(days=1)
-            # Allow selecting up to today (or next official QDC trading weekday if within 3 days)
             end_horizon = today_dt
             if today_dt.weekday() >= 4:  # Fri/Sat/Sun -> allow selecting upcoming Monday session (e.g. Mon Dec 7)
                 days_to_mon = (7 - today_dt.weekday()) % 7
@@ -89,10 +89,15 @@ class SimulationEngine:
                 end_horizon = max(end_horizon, today_dt + datetime.timedelta(days=days_to_mon))
             elif today_dt.weekday() == 2:  # Wed evening (after EU close) -> allow selecting Thu QDC session (e.g. Thu Dec 10)
                 end_horizon = max(end_horizon, today_dt + datetime.timedelta(days=1))
+
+            recent_floor = min(last_d + datetime.timedelta(days=1), today_dt - datetime.timedelta(days=14))
+            date_set = set(dates)
+            cur_date = recent_floor
             while cur_date <= end_horizon:
                 if cur_date.weekday() < 5:  # Mon-Fri only (no Saturday/Sunday)
-                    dates.append(str(cur_date))
+                    date_set.add(str(cur_date))
                 cur_date += datetime.timedelta(days=1)
+            dates = sorted(date_set)
         return dates
 
     def resolve_dates(self, trading_date_str: str) -> Tuple[str, str]:

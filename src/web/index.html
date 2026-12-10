@@ -453,12 +453,21 @@
                 <th class="py-3 px-4">Ticker</th>
                 <th class="py-3 px-4">Fund Name</th>
                 <th class="py-3 px-4">Theme</th>
-                <th class="py-3 px-4">30D Price Trend</th>
+                <th class="py-2.5 px-4">
+                  <div class="flex items-center gap-1.5">
+                    <span>Price Change</span>
+                    <select id="uni-change-horizon" onchange="renderUniverseTable()"
+                      class="px-2 py-0.5 rounded-md border border-dark-border bg-dark-card text-white text-[10px] font-medium normal-case tracking-normal focus:outline-none focus:border-belfius">
+                      <option value="prev_window" id="uni-opt-prev-win">Prev Window</option>
+                      <option value="30d">30 Days</option>
+                      <option value="6m">6 Months</option>
+                    </select>
+                  </div>
+                </th>
                 <th class="py-3 px-4 tnum">CAGR</th>
                 <th class="py-3 px-4 tnum">Ann. Vol</th>
                 <th class="py-3 px-4 tnum">Max DD</th>
                 <th class="py-3 px-4 tnum">Sharpe</th>
-                <th class="py-3 px-4 tnum">6M Mom</th>
               </tr>
             </thead>
             <tbody id="uni-table-body" class="divide-y divide-dark-border/60"></tbody>
@@ -488,6 +497,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=262"></script>
+  <script src="/static/app.js?v=266"></script>
 </body>
 </html>

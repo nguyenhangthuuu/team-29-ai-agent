@@ -121,6 +121,7 @@ function selectProfile(prof) {
 async function onHeaderDateChange() {
   state.tradingDate = document.getElementById('header-date-select').value;
   await fetchRebalance();
+  await loadUniverseStats(state.payload && state.payload.as_of_date ? state.payload.as_of_date : null, state.tradingDate);
 }
 
 async function fetchRebalance() {
@@ -819,14 +820,23 @@ function renderMacroAndNewsTab(mb, headlines, hw) {
 }
 
 // TAB 4: 50 ETF UNIVERSE
-async function loadUniverseStats(asOfOverride = null) {
+async function loadUniverseStats(asOfOverride = null, tradingDateOverride = null) {
   try {
     const asOf = asOfOverride || (state.payload && state.payload.as_of_date) || '';
-    const url = asOf ? `/api/etf/universe-stats?as_of_date=${encodeURIComponent(asOf)}` : '/api/etf/universe-stats';
+    const tDate = tradingDateOverride || state.tradingDate || (state.payload && state.payload.trading_date) || '';
+    const params = new URLSearchParams();
+    if (asOf) params.set('as_of_date', asOf);
+    if (tDate) params.set('trading_date', tDate);
+    const qs = params.toString();
+    const url = qs ? `/api/etf/universe-stats?${qs}` : '/api/etf/universe-stats';
     const res = await fetch(url);
     if (!res.ok) return;
     const data = await res.json();
     state.universeStats = data.statistics || data.etfs || (Array.isArray(data) ? data : []);
+    const optPrev = document.getElementById('uni-opt-prev-win');
+    if (optPrev && data.prev_window_date) {
+      optPrev.textContent = `Prev Window (${data.prev_window_date.slice(5)})`;
+    }
     const themes = [...new Set(state.universeStats.map((e) => e.theme))].sort();
     const sel = document.getElementById('uni-theme-filter');
     if (sel) {
@@ -840,7 +850,7 @@ async function loadUniverseStats(asOfOverride = null) {
   } catch (e) {}
 }
 
-function buildSparkline30d(history, change30d, latestPrice) {
+function buildSparkline30d(history, changePct, latestPrice, rangeLabel = '30D', subLineOverride = null) {
   const pts = (Array.isArray(history) ? history : [])
     .filter((h) => h && Number.isFinite(Number(h.price)));
   if (pts.length < 2) {
@@ -861,14 +871,14 @@ function buildSparkline30d(history, change30d, latestPrice) {
   });
   const linePts = coords.map(([x, y]) => `${x},${y}`).join(' ');
   const areaPts = `${coords[0][0]},${h - 1} ${linePts} ${coords[coords.length - 1][0]},${h - 1}`;
-  const isUp = Number(change30d || 0) >= 0;
+  const isUp = Number(changePct || 0) >= 0;
   const stroke = isUp ? '#34d399' : '#fb7185';
   const fill = isUp ? 'rgba(52, 211, 153, 0.14)' : 'rgba(251, 113, 133, 0.14)';
   const lastPt = coords[coords.length - 1];
   const firstH = pts[0];
   const lastH = pts[pts.length - 1];
-  const tooltip = `${firstH.date}: €${Number(firstH.price).toFixed(2)} → ${lastH.date}: €${Number(lastH.price).toFixed(2)} | 30D Range: €${minP.toFixed(2)} – €${maxP.toFixed(2)}`;
-  const closeStr = latestPrice != null ? `€${Number(latestPrice).toFixed(2)}` : '';
+  const tooltip = `${firstH.date}: €${Number(firstH.price).toFixed(2)} → ${lastH.date}: €${Number(lastH.price).toFixed(2)} | ${rangeLabel} Range: €${minP.toFixed(2)} – €${maxP.toFixed(2)}`;
+  const subText = subLineOverride != null ? subLineOverride : (latestPrice != null ? `€${Number(latestPrice).toFixed(2)}` : '');
 
   return `
     <div class="flex items-center gap-2.5" title="${tooltip}">
@@ -878,8 +888,8 @@ function buildSparkline30d(history, change30d, latestPrice) {
         <circle cx="${lastPt[0]}" cy="${lastPt[1]}" r="2.2" fill="${stroke}" />
       </svg>
       <div class="tnum leading-tight whitespace-nowrap">
-        <div class="text-[11px] font-semibold ${isUp ? 'text-emerald-400' : 'text-rose-400'}">${change30d != null ? fmtPct(change30d, true) : '--'}</div>
-        <div class="text-[10px] text-dark-muted">${closeStr}</div>
+        <div class="text-[11px] font-semibold ${isUp ? 'text-emerald-400' : 'text-rose-400'}">${changePct != null ? fmtPct(changePct, true) : '--'}</div>
+        <div class="text-[10px] text-dark-muted">${subText}</div>
       </div>
     </div>`;
 }
@@ -887,6 +897,7 @@ function buildSparkline30d(history, change30d, latestPrice) {
 function renderUniverseTable() {
   const q = (document.getElementById('uni-search').value || '').toLowerCase();
   const th = document.getElementById('uni-theme-filter').value || 'ALL';
+  const horizon = (document.getElementById('uni-change-horizon') && document.getElementById('uni-change-horizon').value) || 'prev_window';
   const heldMap = new Map(getHeldPositions().map((p) => [p.ticker, p]));
   const rows = state.universeStats
     .filter((e) =>
@@ -903,14 +914,35 @@ function renderUniverseTable() {
     });
   const tbody = document.getElementById('uni-table-body');
   if (!rows.length) {
-    tbody.innerHTML = '<tr><td colspan="9" class="py-6 text-center text-dark-muted">No matching ETFs found.</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="8" class="py-6 text-center text-dark-muted">No matching ETFs found.</td></tr>';
     return;
   }
   tbody.innerHTML = rows.map((e) => {
     const held = heldMap.get(e.ticker);
     const cagr = e.return_pa_pct != null ? e.return_pa_pct : e.cagr_pct;
     const vol = e.volatility_pa_pct != null ? e.volatility_pa_pct : e.volatility_pct;
-    const spark30d = buildSparkline30d(e.price_history_30d, e.change_30d_pct, e.latest_close_price);
+
+    let sparkHtml = '';
+    if (horizon === 'prev_window') {
+      const eurDelta = e.change_prev_window_eur != null
+        ? `${Number(e.change_prev_window_eur) > 0 ? '+' : Number(e.change_prev_window_eur) < 0 ? '-' : ''}€${Math.abs(Number(e.change_prev_window_eur)).toFixed(2)}`
+        : null;
+      const subLine = eurDelta != null && e.latest_close_price != null
+        ? `${eurDelta} · €${Number(e.latest_close_price).toFixed(2)}`
+        : null;
+      sparkHtml = buildSparkline30d(
+        e.price_history_prev_window,
+        e.change_prev_window_pct,
+        e.latest_close_price,
+        `Prev Window (${e.prev_window_date || ''})`,
+        subLine
+      );
+    } else if (horizon === '6m') {
+      sparkHtml = buildSparkline30d(e.price_history_6m, e.momentum_6m_pct, e.latest_close_price, '6M');
+    } else {
+      sparkHtml = buildSparkline30d(e.price_history_30d, e.change_30d_pct, e.latest_close_price, '30D');
+    }
+
     const rowCls = held
       ? 'bg-belfius/15 hover:bg-belfius/20 border-l-2 border-l-belfius'
       : 'hover:bg-dark-hover/50';
@@ -922,12 +954,11 @@ function renderUniverseTable() {
         <td class="py-2.5 px-4 font-bold text-white whitespace-nowrap">${e.ticker}${heldBadge}</td>
         <td class="py-2.5 px-4 text-dark-muted">${e.full_name || ''} <span class="font-mono text-[10px] text-slate-500">${e.isin || ''}</span></td>
         <td class="py-2.5 px-4 whitespace-nowrap"><span class="px-2 py-0.5 rounded bg-dark-bg border border-dark-border text-[10px]">${e.theme}</span></td>
-        <td class="py-2 px-4 whitespace-nowrap">${spark30d}</td>
+        <td class="py-2 px-4 whitespace-nowrap">${sparkHtml}</td>
         <td class="py-2.5 px-4 tnum ${Number(cagr) >= 0 ? 'text-emerald-400' : 'text-rose-400'}">${cagr != null ? fmtPct(cagr, true) : '--'}</td>
         <td class="py-2.5 px-4 tnum text-slate-300">${vol != null ? fmtPct(vol) : '--'}</td>
         <td class="py-2.5 px-4 tnum text-rose-400">${e.max_drawdown_pct != null ? fmtPct(e.max_drawdown_pct) : '--'}</td>
         <td class="py-2.5 px-4 tnum text-white">${e.sharpe_ratio != null ? Number(e.sharpe_ratio).toFixed(2) : '--'}</td>
-        <td class="py-2.5 px-4 tnum ${Number(e.momentum_6m_pct) >= 0 ? 'text-emerald-400' : 'text-rose-400'}">${e.momentum_6m_pct != null ? fmtPct(e.momentum_6m_pct, true) : '--'}</td>
       </tr>`;
   }).join('');
 }

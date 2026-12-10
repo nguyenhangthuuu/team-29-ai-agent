@@ -6,6 +6,7 @@ and Euronext Milan (.MI) — no FX conversion applied (QDC FAQ Q2 & Q10).
 Includes data-quality sanity checks for missing series and abnormal split jumps.
 """
 from datetime import datetime, timezone
+from typing import Optional
 import yfinance as yf
 import pandas as pd
 import numpy as np
@@ -13,6 +14,82 @@ from pathlib import Path
 from src.pipeline.etf_universe import ETF_UNIVERSE
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+# European QDC exchanges (Xetra, Euronext Brussels, Euronext Milan) close at 17:30 CET (16:30 UTC).
+# Add a 5-minute buffer for closing auction settlement before accepting today's row as a closing price.
+EU_CLOSE_UTC_HOUR = 16
+EU_CLOSE_UTC_MINUTE = 35
+
+
+def drop_incomplete_intraday_today(
+    prices: pd.DataFrame,
+    now_utc: Optional[datetime] = None,
+) -> pd.DataFrame:
+    """
+    Removes today's partial intraday row if European exchanges have not yet closed
+    (before 16:35 UTC / 17:35 CET) so `etf_prices_eur.parquet` only stores official closing prices.
+    """
+    if prices is None or prices.empty:
+        return prices
+    df = prices.copy()
+    if not isinstance(df.index, pd.DatetimeIndex):
+        df.index = pd.to_datetime(df.index)
+    if df.index.tz is not None:
+        df.index = df.index.tz_localize(None)
+    df = df.sort_index()
+
+    now = now_utc or datetime.now(timezone.utc)
+    before_eu_close = (now.hour < EU_CLOSE_UTC_HOUR) or (
+        now.hour == EU_CLOSE_UTC_HOUR and now.minute < EU_CLOSE_UTC_MINUTE
+    )
+    if before_eu_close:
+        today_date = now.date()
+        intraday_mask = df.index.date >= today_date
+        if intraday_mask.any():
+            dropped = [str(d.date()) for d in df.index[intraday_mask]]
+            df = df.loc[~intraday_mask]
+            print(
+                f"Excluded incomplete intraday row(s) {dropped} "
+                f"(current time {now.strftime('%H:%M')} UTC < 16:35 UTC EU close)."
+            )
+    return df
+
+
+def merge_with_existing_closing_prices(
+    fresh_prices: pd.DataFrame,
+    existing_path: Path,
+    now_utc: Optional[datetime] = None,
+) -> pd.DataFrame:
+    """
+    Preserves previously saved historical closing rows (e.g., Day T-1) if Yahoo Finance
+    temporarily omits a recent bar during live European trading hours.
+    Fresh prices take precedence on overlapping dates (preserving split repairs).
+    """
+    cleaned_fresh = drop_incomplete_intraday_today(fresh_prices, now_utc=now_utc)
+    if not existing_path.exists():
+        return cleaned_fresh
+
+    try:
+        existing_df = pd.read_parquet(existing_path)
+        existing_df = drop_incomplete_intraday_today(existing_df, now_utc=now_utc)
+        if existing_df.empty:
+            return cleaned_fresh
+
+        missing_dates = existing_df.index.difference(cleaned_fresh.index)
+        if len(missing_dates) > 0:
+            preserved_rows = existing_df.loc[missing_dates].reindex(columns=cleaned_fresh.columns)
+            merged = pd.concat([cleaned_fresh, preserved_rows], axis=0).sort_index()
+            merged = merged.ffill().dropna(how="all")
+            sample_preserved = [str(d.date()) for d in sorted(missing_dates)[-5:]]
+            print(
+                f"Preserved {len(missing_dates)} previously saved closing session(s) "
+                f"temporarily omitted by Yahoo Finance: {sample_preserved}"
+            )
+            return merged
+    except Exception as e:
+        print(f"Warning: Could not merge existing closing prices from {existing_path}: {e}")
+
+    return cleaned_fresh
 
 
 def fetch_and_normalize_prices(period: str = "3y") -> pd.DataFrame:
@@ -83,6 +160,8 @@ def fetch_and_normalize_prices(period: str = "3y") -> pd.DataFrame:
     # Forward-fill cross-exchange holiday gaps (e.g., German vs Belgian/Italian holidays)
     # without back-filling before an ETF's true inception date.
     prices_eur = prices_eur.ffill().dropna(how="all")
+    # Exclude incomplete intraday row for today if European markets have not yet closed
+    prices_eur = drop_incomplete_intraday_today(prices_eur)
 
     # Sanity check: flag extreme single-day moves (>40%) that could indicate unadjusted splits or bad ticks
     daily_pct = prices_eur.pct_change(fill_method=None)
@@ -140,11 +219,13 @@ def run_pipeline(refresh_news: bool = True):
     data_dir = PROJECT_ROOT / "data"
     data_dir.mkdir(exist_ok=True)
 
+    prices_path = data_dir / "etf_prices_eur.parquet"
     prices = fetch_and_normalize_prices(period="3y")
+    prices = merge_with_existing_closing_prices(prices, existing_path=prices_path)
     quant = compute_quant_features(prices)
 
     # Save processed files locally
-    prices.to_parquet(data_dir / "etf_prices_eur.parquet")
+    prices.to_parquet(prices_path)
     quant["returns"].to_parquet(data_dir / "etf_returns.parquet")
     quant["volatility"].to_parquet(data_dir / "etf_volatility.parquet")
     quant["correlations"].to_csv(data_dir / "etf_correlation_matrix.csv")

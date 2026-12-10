@@ -73,7 +73,7 @@ class HumanInTheLoopAgent:
         now_iso = datetime.now(timezone.utc).isoformat()
 
         # =========================================================================
-        # MODEL 1: DISCRETIONARY MANDATE (Autonomous Execution by Belfius)
+        # MODEL 1: DISCRETIONARY MANDATE 
         # =========================================================================
         if service_model == "MANDATE":
             print("\n" + "=" * 78)
@@ -136,7 +136,7 @@ class HumanInTheLoopAgent:
             )
 
         # =========================================================================
-        # MODEL 2: ADVISE MODEL (Belfius Advises, Client Decides & Can Argue)
+        # MODEL 2: ADVISE MODEL 
         # =========================================================================
         print("\n" + "=" * 78)
         print(f"BELFIUS INVESTMENT ADVISORY (ADVISE MODEL - {risk_profile} PROFILE)")
