@@ -28,6 +28,16 @@ class ETFMeta:
     exchange: str = "Xetra (Deutsche Börse)"
     distribution_policy: str = "ACC"  # "ACC" (Accumulating) or "DIST" (Distributing — Ex-Dividend alert)
 
+    @property
+    def is_amplified_leveraged(self) -> bool:
+        """True strictly for 2x/3x leveraged long or -2x leveraged short ETFs (|leverage| >= 2.0)."""
+        return abs(float(self.leverage)) >= 2.0
+
+    @property
+    def is_unleveraged_inverse(self) -> bool:
+        """True strictly for -1x unleveraged inverse defensive hedge ETFs (e.g., S&P 500 SHORT)."""
+        return float(self.leverage) < 0.0 and abs(float(self.leverage)) < 2.0
+
 
 # Mapped and verified from the official QDC slides (Slides 9 & 10)
 ETF_UNIVERSE: List[ETFMeta] = [

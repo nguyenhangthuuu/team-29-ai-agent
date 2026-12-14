@@ -221,9 +221,14 @@ class RiskManager:
                         violations.append(
                             f"Single Leveraged Breach: {ticker} is allocated {weight*100:.1f}%, exceeding {self.max_single_leveraged*100:.1f}% max limit."
                         )
-                warnings.append(
-                    f"Volatility Decay Advisory: {ticker} ({meta.leverage}x) is subject to geometric volatility drag if held across volatile trading intervals."
-                )
+                if meta.is_amplified_leveraged:
+                    warnings.append(
+                        f"Volatility Decay Advisory: {ticker} ({meta.leverage}x) is an amplified leveraged product subject to geometric volatility drag across volatile sessions."
+                    )
+                else:
+                    warnings.append(
+                        f"Inverse Hedge Advisory: {ticker} ({meta.leverage}x) is a daily-reset unleveraged inverse hedge (capped at {self.max_single_leveraged*100:.1f}%)."
+                    )
 
         if total_leveraged > (self.max_leveraged_total + 0.001):
             lev_tot_ceiling = self.max_leveraged_total + self.passive_leveraged_drift_band

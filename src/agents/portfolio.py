@@ -389,18 +389,22 @@ class PortfolioManagerAgent:
         regime = raw_regime if enable_regime_budgeting else "NEUTRAL"
 
         # 2. Target Cash Buffer & Volatility Drag Guard (Cheng & Madhavan, 2009)
+        # Separates amplified leverage (|L| >= 2x: 3x/2x longs & -2x short, severe compounding decay)
+        # from unleveraged -1x inverse defensive hedges (S&P 500 SHORT, designed to hedge RISK_OFF).
         stress_leverage_lock = lock_leverage_in_stress and (raw_regime in ["RISK_OFF", "STAGFLATION"])
         if clean_profile == "CONSERVATIVE":
             base_cash = 0.20  # Matches RiskManager min_cash_buffer = 20%
             if enable_regime_budgeting and regime in ["RISK_OFF", "STAGFLATION"]:
                 base_cash = 0.25
             allow_leveraged = False
+            allow_inverse_hedge = False
             max_single_cap = self.risk_manager.max_single_weight
         elif clean_profile == "AGGRESSIVE":
             base_cash = 0.05  # Matches RiskManager min_cash_buffer = 5%
             if enable_regime_budgeting and regime in ["RISK_OFF", "STAGFLATION"]:
                 base_cash = 0.10
             allow_leveraged = (not avoid_leveraged_arg) and (not stress_leverage_lock)
+            allow_inverse_hedge = not avoid_leveraged_arg
             max_single_cap = self.risk_manager.max_single_weight
         else:  # MODERATE
             base_cash = 0.10  # Matches RiskManager min_cash_buffer = 10%
@@ -411,8 +415,10 @@ class PortfolioManagerAgent:
             if enable_regime_budgeting:
                 allow_leveraged = (not avoid_leveraged_arg) and (regime == "RISK_ON")
             else:
-                # Smooth Tilts Production Mode: lock 2x/3x leverage strictly during RISK_OFF / STAGFLATION
+                # Smooth Tilts Production Mode: lock amplified |L|>=2x leverage strictly during RISK_OFF / STAGFLATION
                 allow_leveraged = (not avoid_leveraged_arg) and (not stress_leverage_lock)
+            # Unleveraged -1x inverse hedge remains permitted in MODERATE (capped by RiskManager max_single_leveraged)
+            allow_inverse_hedge = not avoid_leveraged_arg
             max_single_cap = self.risk_manager.max_single_weight
 
         target_cash_pct = min(0.50, max(self.risk_manager.min_cash_buffer, base_cash + extra_cash))
@@ -471,8 +477,8 @@ class PortfolioManagerAgent:
         selected_tickers: List[str] = []
         theme_counts: Dict[str, int] = {}
         lev_count = 0
-        # Max leveraged slots that can actually hold non-zero capital under RiskManager caps
-        max_lev_slots = 0 if (not allow_leveraged or self.risk_manager.max_leveraged_total <= 0.001) else (
+        # Max leveraged/inverse slots that can actually hold non-zero capital under RiskManager caps
+        max_lev_slots = 0 if ((not allow_leveraged and not allow_inverse_hedge) or self.risk_manager.max_leveraged_total <= 0.001) else (
             1 if self.risk_manager.max_leveraged_total <= self.risk_manager.max_single_leveraged + 1e-6 else 2
         )
         # Max ETFs from the same theme before hitting max_theme_weight cap (e.g. 2 for 35% / 18%)
@@ -486,8 +492,14 @@ class PortfolioManagerAgent:
             meta = self.meta_map.get(ticker)
             if not meta:
                 return False
-            # Volatility Drag & Leveraged Slot Guard: never waste a slot on a leveraged ETF that RiskManager would zero out
-            if meta.is_leveraged_or_short and ((not allow_leveraged) or (lev_count >= max_lev_slots)):
+            # Volatility Drag & Leveraged Slot Guard:
+            #   - Amplified leveraged ETFs (|L|>=2x: 3x/2x longs & -2x short) require `allow_leveraged`.
+            #   - Unleveraged -1x inverse hedges (S&P 500 SHORT) require `allow_inverse_hedge` (allowed in RISK_OFF).
+            if meta.is_amplified_leveraged and ((not allow_leveraged) or (lev_count >= max_lev_slots)):
+                return False
+            if meta.is_unleveraged_inverse and ((not allow_inverse_hedge) or (lev_count >= max_lev_slots)):
+                return False
+            if meta.is_leveraged_or_short and lev_count >= max_lev_slots:
                 return False
             # In Conservative profile, filter out highly speculative/crypto assets
             if clean_profile == "CONSERVATIVE":
@@ -687,6 +699,8 @@ class PortfolioManagerAgent:
                 curr_w = held_weights[tkr]
                 meta = self.meta_map.get(tkr)
                 is_lev = meta.is_leveraged_or_short if meta else False
+                is_amp_lev = meta.is_amplified_leveraged if meta else False
+                is_inv_hedge = meta.is_unleveraged_inverse if meta else False
                 is_crypto = meta is not None and (
                     "crypto" in meta.theme.lower() or "digital asset" in meta.theme.lower() or "bitcoin" in tkr.lower()
                 )
@@ -694,7 +708,8 @@ class PortfolioManagerAgent:
 
                 must_full_exit = (
                     (tkr in excluded_tickers)
-                    or (is_lev and not allow_leveraged)
+                    or (is_amp_lev and not allow_leveraged)
+                    or (is_inv_hedge and not allow_inverse_hedge)
                     or (clean_profile == "CONSERVATIVE" and (is_lev or is_crypto))
                 )
                 cap_for_tkr = self.risk_manager.max_single_leveraged if is_lev else max_single_cap
@@ -706,12 +721,16 @@ class PortfolioManagerAgent:
                 passive_ceiling = cap_for_tkr + drift_band
 
                 if must_full_exit:
+                    if is_amp_lev and stress_leverage_lock:
+                        exit_tag = f"Volatility Drag Guard: |L|>=2x locked in {raw_regime} ({clean_profile})"
+                    else:
+                        exit_tag = f"Risk/mandate guardrail exit ({clean_profile}/{raw_regime})"
                     mandatory_sells.append({
                         "ticker": tkr,
                         "amount_eur": round(curr_val, 2),
                         "full_exit": True,
                         "conviction": ticker_conv,
-                        "reason": f"[MANDATORY EXIT] Risk/mandate guardrail exit ({clean_profile}/{regime}). {_get_tech_summary(tkr)}"
+                        "reason": f"[MANDATORY EXIT] {exit_tag}. {_get_tech_summary(tkr)}"
                     })
                 elif curr_w > passive_ceiling + 0.001:
                     trim_eur = round((curr_w - cap_for_tkr) * nav_eur, 2)

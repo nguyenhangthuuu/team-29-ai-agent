@@ -961,6 +961,106 @@ def test_option_b_eight_etf_basket_limit_across_all_three_profiles():
     assert len(held_post) <= 8, f"Exceeded 8-ETF cap: {held_post}"
 
 
+def test_unleveraged_inverse_hedge_allowed_in_risk_off_while_amplified_leverage_locked():
+    """
+    Verifies separation between amplified leveraged ETFs (|L|>=2x: 3x/2x longs & -2x short)
+    and unleveraged -1x inverse defensive hedges (S&P 500 SHORT):
+      - Under RISK_OFF in AGGRESSIVE & MODERATE, amplified |L|>=2x ETFs (NASDAQ 3X, STOXX SHORT)
+        STILL trigger [MANDATORY EXIT] via the Volatility Drag Guard.
+      - Under RISK_OFF in AGGRESSIVE & MODERATE, S&P 500 SHORT (-1x) is NOT forcibly exited.
+      - Under CONSERVATIVE, S&P 500 SHORT STILL triggers [MANDATORY EXIT] (0% short/swap allowed).
+    """
+    from src.pipeline.etf_universe import ETF_UNIVERSE
+    from src.agents.portfolio import PortfolioManagerAgent
+    from src.agents.risk import RiskManager
+
+    meta_map = {e.ticker: e for e in ETF_UNIVERSE}
+    assert meta_map["S&P 500 SHORT"].is_unleveraged_inverse is True
+    assert meta_map["S&P 500 SHORT"].is_amplified_leveraged is False
+    for amp_tkr in ["NASDAQ 3X", "COPPER LVG", "PALLADIUM LVG", "EURO STOXX 2X", "STOXX SHORT"]:
+        assert meta_map[amp_tkr].is_amplified_leveraged is True, f"{amp_tkr} should be amplified leveraged"
+        assert meta_map[amp_tkr].is_unleveraged_inverse is False, f"{amp_tkr} should not be unleveraged inverse"
+
+    macro_ro = _dummy_macro("RISK_OFF")
+    macro_ro.stress_probability = 0.77
+    macro_ro.theme_macro_tilts = {
+        "Technology": -0.30,
+        "European Equities": -0.20,
+        "Defensive Equities": 0.35,
+        "Precious Metals": 0.30,
+        "Money Market (Cash)": 0.25,
+    }
+    tech_sig = {
+        "HEALTH CARE": {"composite_score": 0.05, "rf_probability": 0.52, "trend": "BULLISH", "summary_reason": "core"},
+        "DEFENSE": {"composite_score": 0.05, "rf_probability": 0.52, "trend": "BULLISH", "summary_reason": "core"},
+        "STAPLES": {"composite_score": 0.05, "rf_probability": 0.52, "trend": "BULLISH", "summary_reason": "core"},
+        "WORLD MIN VOL": {"composite_score": 0.04, "rf_probability": 0.51, "trend": "BULLISH", "summary_reason": "core"},
+        "S&P 500 SHORT": {"composite_score": 0.04, "rf_probability": 0.52, "trend": "BULLISH", "summary_reason": "hedge"},
+        "NASDAQ 3X": {"composite_score": 0.06, "rf_probability": 0.53, "trend": "BULLISH", "summary_reason": "3x"},
+        "STOXX SHORT": {"composite_score": 0.06, "rf_probability": 0.53, "trend": "BULLISH", "summary_reason": "-2x"},
+        "GOLD": {"composite_score": 0.01, "rf_probability": 0.49, "trend": "NEUTRAL", "summary_reason": "gold"},
+    }
+    holdings = {
+        "HEALTH CARE": {"ticker": "HEALTH CARE", "shares": 25.0, "market_value": 1800.0},
+        "DEFENSE": {"ticker": "DEFENSE", "shares": 30.0, "market_value": 1800.0},
+        "STAPLES": {"ticker": "STAPLES", "shares": 30.0, "market_value": 1800.0},
+        "WORLD MIN VOL": {"ticker": "WORLD MIN VOL", "shares": 25.0, "market_value": 1800.0},
+        "S&P 500 SHORT": {"ticker": "S&P 500 SHORT", "shares": 80.0, "market_value": 500.0},
+        "NASDAQ 3X": {"ticker": "NASDAQ 3X", "shares": 5.0, "market_value": 500.0},
+        "STOXX SHORT": {"ticker": "STOXX SHORT", "shares": 20.0, "market_value": 500.0},
+    }
+
+    # AGGRESSIVE in RISK_OFF: NASDAQ 3X (+3x) & STOXX SHORT (-2x) MUST exit; S&P 500 SHORT (-1x) MUST stay!
+    pm_agg = PortfolioManagerAgent(risk_manager=RiskManager("AGGRESSIVE"))
+    prop_agg, ev_agg = pm_agg.construct_portfolio(
+        trading_date="2026-12-14",
+        tech_signals=tech_sig,
+        macro_briefing=macro_ro,
+        starting_capital_eur=10000.0,
+        risk_profile="AGGRESSIVE",
+        current_holdings=holdings,
+        as_of_date="2026-12-11",
+        skip_llm_memo=True,
+    )
+    sells_agg = {o.ticker: o for o in prop_agg.orders if o.action == "SELL"}
+    assert "NASDAQ 3X" in sells_agg and "[MANDATORY EXIT]" in sells_agg["NASDAQ 3X"].rationale
+    assert "STOXX SHORT" in sells_agg and "[MANDATORY EXIT]" in sells_agg["STOXX SHORT"].rationale
+    assert "S&P 500 SHORT" not in sells_agg, f"S&P 500 SHORT (-1x hedge) should NOT be sold in RISK_OFF: {sells_agg}"
+    assert ev_agg.is_approved is True, f"AGGRESSIVE RISK_OFF portfolio rejected: {ev_agg.violations}"
+
+    # MODERATE in RISK_OFF: S&P 500 SHORT at 5% (within 5% cap) MUST stay (no MANDATORY EXIT)
+    pm_mod = PortfolioManagerAgent(risk_manager=RiskManager("MODERATE"))
+    prop_mod, _ = pm_mod.construct_portfolio(
+        trading_date="2026-12-14",
+        tech_signals=tech_sig,
+        macro_briefing=macro_ro,
+        starting_capital_eur=10000.0,
+        risk_profile="MODERATE",
+        current_holdings=holdings,
+        as_of_date="2026-12-11",
+        skip_llm_memo=True,
+    )
+    sells_mod = {o.ticker: o for o in prop_mod.orders if o.action == "SELL"}
+    assert "NASDAQ 3X" in sells_mod and "[MANDATORY EXIT]" in sells_mod["NASDAQ 3X"].rationale
+    assert "STOXX SHORT" in sells_mod and "[MANDATORY EXIT]" in sells_mod["STOXX SHORT"].rationale
+    assert "S&P 500 SHORT" not in sells_mod, f"MODERATE should keep 5% S&P 500 SHORT in RISK_OFF: {sells_mod}"
+
+    # CONSERVATIVE in RISK_OFF: S&P 500 SHORT STILL must full-exit (0% inverse allowed)
+    pm_cons = PortfolioManagerAgent(risk_manager=RiskManager("CONSERVATIVE"))
+    prop_cons, _ = pm_cons.construct_portfolio(
+        trading_date="2026-12-14",
+        tech_signals=tech_sig,
+        macro_briefing=macro_ro,
+        starting_capital_eur=10000.0,
+        risk_profile="CONSERVATIVE",
+        current_holdings=holdings,
+        as_of_date="2026-12-11",
+        skip_llm_memo=True,
+    )
+    sells_cons = {o.ticker: o for o in prop_cons.orders if o.action == "SELL"}
+    assert "S&P 500 SHORT" in sells_cons and "[MANDATORY EXIT]" in sells_cons["S&P 500 SHORT"].rationale
+
+
 if __name__ == "__main__":
     test_fns = [v for k, v in list(globals().items()) if k.startswith("test_") and callable(v)]
     passed = 0
