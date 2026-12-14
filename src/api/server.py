@@ -1716,6 +1716,134 @@ def audit_hitl_draft_orders(req: JournalRecordRequest):
         np.fill_diagonal(arr, -1.0)
         max_corr = round(float(np.nanmax(arr)), 2)
 
+    # Per-order System Technical & Quantitative Macro Evaluation for HITL review
+    order_evaluations: List[Dict[str, Any]] = []
+    try:
+        from src.agents.portfolio import resolve_macro_tilt
+        meta_map = {e.ticker: e for e in ETF_UNIVERSE}
+        tech_signals = evaluate_all_etfs(date_slice) if not date_slice.empty else {}
+        try:
+            q_macro = evaluate_macro_indicator_agent(trading_date=t_date, as_of_date=as_of_date, force_refresh=False)
+        except Exception:
+            q_macro = None
+
+        w_macro = float(np.clip(getattr(q_macro, "recommended_macro_weight", 0.40), 0.0, 0.50)) if q_macro else 0.40
+        w_tech = 1.0 - w_macro
+        theme_tilts = q_macro.theme_macro_tilts if q_macro else {}
+        macro_regime_now = q_macro.macro_regime if q_macro else "NEUTRAL"
+
+        # Compute full 50-ETF blended conviction ranking for exact universe rank context
+        all_convictions: Dict[str, float] = {}
+        for tk, sig in tech_signals.items():
+            m_tk = meta_map.get(tk)
+            if not m_tk:
+                continue
+            ts_val = sig.get("composite_score", 0.0) if isinstance(sig, dict) else getattr(sig, "composite_score", 0.0)
+            mt_val = resolve_macro_tilt(tk, m_tk, theme_tilts)
+            all_convictions[tk] = round(float(np.clip(w_tech * ts_val + w_macro * mt_val, -1.0, 1.0)), 4)
+
+        ranked_tickers = [tk for tk, _ in sorted(all_convictions.items(), key=lambda x: x[1], reverse=True)]
+        rank_map = {tk: idx + 1 for idx, tk in enumerate(ranked_tickers)}
+
+        draft_tickers = list(dict.fromkeys([str(o.get("ticker", "")) for o in draft if o.get("ticker")]))
+        asset_vols = rm.get_asset_volatilities(draft_tickers, as_of_date=as_of_date, window=60)
+        eval_corr_tickers = list(dict.fromkeys(list(post_weights.keys()) + draft_tickers))
+        cmat_eval = rm.get_correlation_matrix(eval_corr_tickers, as_of_date=as_of_date, window=60)
+
+        for o in draft:
+            tkr = str(o.get("ticker", "")).strip()
+            if not tkr:
+                continue
+            act = str(o.get("action", "BUY")).upper()
+            amt = float(o.get("amount_eur") or 0.0)
+            pct = float(o.get("weight_pct") or 0.0)
+            eff_eur = round(amt if amt > 0 else (nav_now * (pct / 100.0) if pct > 0 else 0.0), 2)
+            m = meta_map.get(tkr)
+            sig = tech_signals.get(tkr)
+            sig_d = sig.model_dump() if hasattr(sig, "model_dump") else (sig if isinstance(sig, dict) else {})
+
+            tech_score = round(float(sig_d.get("composite_score", 0.0)), 3)
+            rf_prob = round(float(sig_d.get("rf_probability", 0.5)) * 100.0, 1)
+            pred_class = int(sig_d.get("predicted_class", 1 if rf_prob >= 50.0 else 0))
+            trend = str(sig_d.get("trend", "NEUTRAL"))
+            rsi_14 = round(float(sig_d.get("rsi_14", 50.0)), 1)
+            rsi_sig = str(sig_d.get("rsi_signal", "NEUTRAL"))
+            roc_21d = round(float(sig_d.get("roc_21d_pct", 0.0)), 2)
+            roc_63d = round(float(sig_d.get("roc_63d_pct", 0.0)), 2)
+            summary_reason = str(sig_d.get("summary_reason", "Technical evaluation unavailable."))
+            macro_tilt = round(float(resolve_macro_tilt(tkr, m, theme_tilts)), 3) if m else 0.0
+            blended_conv = round(float(all_convictions.get(tkr, w_tech * tech_score + w_macro * macro_tilt)), 3)
+            uni_rank = rank_map.get(tkr)
+
+            # Max 60d correlation against other post-trade holdings
+            peer_corr = None
+            if not cmat_eval.empty and tkr in cmat_eval.columns:
+                peers = [p for p in post_weights.keys() if p != tkr and p in cmat_eval.columns]
+                if peers:
+                    cvals = [float(cmat_eval.at[tkr, p]) for p in peers if pd.notna(cmat_eval.at[tkr, p])]
+                    if cvals:
+                        peer_corr = round(max(cvals), 2)
+
+            # Determine System Alignment Verdict
+            flags: List[str] = []
+            if act == "BUY":
+                if blended_conv >= 0.05 and tech_score >= 0.0:
+                    verdict_code = "ALIGNED"
+                    verdict_label = "Model Aligned (Positive Conviction)"
+                elif blended_conv < -0.05 or tech_score <= -0.15:
+                    verdict_code = "CONTRARIAN"
+                    verdict_label = "Counter-Model BUY (Weak/Downtrend Signal)"
+                else:
+                    verdict_code = "CAUTION"
+                    verdict_label = "Mixed / Neutral Signal"
+                if m and (m.distribution_policy or "ACC").upper() == "DIST":
+                    flags.append("DIST ETF (QDC FAQ Q11: dividends are not credited to cash)")
+                if m and m.is_amplified_leveraged and macro_regime_now in ("RISK_OFF", "STAGFLATION"):
+                    flags.append(f"Amplified leverage ({m.leverage:+.0f}x) in {macro_regime_now}: high volatility drag risk")
+                if peer_corr is not None and peer_corr > 0.75:
+                    flags.append(f"High correlation ({peer_corr:.2f}) with existing portfolio holding")
+            else:
+                if blended_conv <= 0.0 or (uni_rank is not None and uni_rank > 15):
+                    verdict_code = "ALIGNED"
+                    verdict_label = "Model Aligned (Weak / Lower-Ranked)"
+                elif blended_conv >= 0.08 and (uni_rank is not None and uni_rank <= 8):
+                    verdict_code = "CONTRARIAN"
+                    verdict_label = "Counter-Model SELL (Top-Ranked Holding)"
+                else:
+                    verdict_code = "CAUTION"
+                    verdict_label = "Neutral Trim / Rebalance"
+
+            order_evaluations.append({
+                "action": act,
+                "ticker": tkr,
+                "theme": m.theme if m else "General",
+                "distribution_policy": (m.distribution_policy if m else "ACC"),
+                "leverage": float(m.leverage) if m else 1.0,
+                "amount_eur": eff_eur,
+                "ref_price_eur": round(float(ref_px.get(tkr, 0.0)), 4),
+                "post_weight_pct": round(float(post_weights.get(tkr, 0.0)) * 100.0, 1),
+                "rf_probability_pct": rf_prob,
+                "predicted_class": pred_class,
+                "tech_score": tech_score,
+                "macro_tilt": macro_tilt,
+                "blended_conviction": blended_conv,
+                "universe_rank": uni_rank,
+                "universe_total": len(ranked_tickers),
+                "trend": trend,
+                "rsi_14": rsi_14,
+                "rsi_signal": rsi_sig,
+                "roc_21d_pct": roc_21d,
+                "roc_63d_pct": roc_63d,
+                "asset_vol_60d_pct": round(float(asset_vols.get(tkr, 0.20)) * 100.0, 1),
+                "max_corr_with_portfolio": peer_corr,
+                "summary_reason": summary_reason,
+                "verdict_code": verdict_code,
+                "verdict_label": verdict_label,
+                "flags": flags,
+            })
+    except Exception:
+        order_evaluations = []
+
     return {
         "is_approved": ev.is_approved,
         "violations": ev.violations,
@@ -1729,6 +1857,7 @@ def audit_hitl_draft_orders(req: JournalRecordRequest):
         "post_cash_pct": round(max(0.0, (avail_cash / post_nav) * 100.0), 1),
         "order_count": len(req.executed_orders),
         "risk_summary": ev.risk_summary,
+        "order_evaluations": order_evaluations,
     }
 
 

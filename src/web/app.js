@@ -546,19 +546,99 @@ async function runLiveHitlAudit() {
     if (!res.ok) throw new Error(await res.text());
     const a = await res.json();
     box.classList.remove('hidden');
-    if (a.is_approved) {
-      box.className = 'p-3.5 rounded-xl border border-emerald-600/50 bg-emerald-950/40 text-emerald-200 text-xs space-y-1';
-      box.innerHTML = `
+
+    const bannerCls = a.is_approved
+      ? 'border-emerald-600/50 bg-emerald-950/35 text-emerald-200'
+      : 'border-rose-600/50 bg-rose-950/35 text-rose-200';
+    const bannerHtml = a.is_approved
+      ? `
         <div class="font-bold">✓ PASSED MiFID II &amp; Method A VaR Audit (${a.order_count}/5 orders)</div>
-        <div class="tnum text-[11px]">1D 95% VaR: <strong>${a.var_95_daily_pct.toFixed(2)}%</strong> (limit -${a.max_var_target.toFixed(2)}%) · Ex-Ante Vol: <strong>${a.portfolio_volatility_annualized.toFixed(1)}%</strong> · 60d Max Corr: <strong>${a.max_pairwise_corr_60d.toFixed(2)}</strong> · Post Cash: <strong>${a.post_cash_pct.toFixed(1)}%</strong></div>
-        ${(a.warnings || []).map((w) => `<div class="text-amber-300 text-[11px]">• Advisory: ${w}</div>`).join('')}`;
-    } else {
-      box.className = 'p-3.5 rounded-xl border border-rose-600/50 bg-rose-950/40 text-rose-200 text-xs space-y-1';
-      box.innerHTML = `
+        <div class="tnum text-[11px]">1D 95% VaR: <strong>${a.var_95_daily_pct.toFixed(2)}%</strong> (limit -${a.max_var_target.toFixed(2)}%) · Ex-Ante Vol: <strong>${a.portfolio_volatility_annualized.toFixed(1)}%</strong> · 60d Max Corr: <strong>${a.max_pairwise_corr_60d.toFixed(2)}</strong> · Post Cash: <strong>${a.post_cash_pct.toFixed(1)}%</strong> (${fmtEur(a.post_cash_eur)})</div>
+        ${(a.warnings || []).map((w) => `<div class="text-amber-300 text-[11px]">• Advisory: ${w}</div>`).join('')}`
+      : `
         <div class="font-bold">✗ RISK BREACH DETECTED — Adjust Before Submitting</div>
-        <div class="tnum text-[11px]">1D 95% VaR: <strong>${a.var_95_daily_pct.toFixed(2)}%</strong> (limit -${a.max_var_target.toFixed(2)}%) · 60d Max Corr: <strong>${a.max_pairwise_corr_60d.toFixed(2)}</strong> · Post Cash: <strong>${a.post_cash_pct.toFixed(1)}%</strong></div>
+        <div class="tnum text-[11px]">1D 95% VaR: <strong>${a.var_95_daily_pct.toFixed(2)}%</strong> (limit -${a.max_var_target.toFixed(2)}%) · 60d Max Corr: <strong>${a.max_pairwise_corr_60d.toFixed(2)}</strong> · Post Cash: <strong>${a.post_cash_pct.toFixed(1)}%</strong> (${fmtEur(a.post_cash_eur)})</div>
         ${(a.violations || []).map((v) => `<div class="text-rose-300 text-[11px]">• ${v}</div>`).join('')}`;
+
+    const evals = a.order_evaluations || [];
+    let evalCardsHtml = '';
+    if (evals.length > 0) {
+      evalCardsHtml = `
+        <div class="pt-2.5 mt-2.5 border-t border-white/10 space-y-2">
+          <div class="text-[10px] uppercase tracking-wider text-dark-muted font-semibold">System Technical &amp; Quantitative Evaluation per HITL Order</div>
+          <div class="space-y-2">
+            ${evals.map((ev) => {
+              const isBuy = ev.action === 'BUY';
+              const actPill = isBuy
+                ? 'bg-emerald-950 text-emerald-300 border-emerald-700/60'
+                : 'bg-rose-950 text-rose-300 border-rose-700/60';
+              const verdPill = ev.verdict_code === 'ALIGNED'
+                ? 'bg-emerald-950/90 text-emerald-300 border-emerald-700/60'
+                : ev.verdict_code === 'CONTRARIAN'
+                  ? 'bg-rose-950/90 text-rose-300 border-rose-700/60'
+                  : 'bg-amber-950/90 text-amber-300 border-amber-700/60';
+              const rankTxt = ev.universe_rank != null ? `Rank #${ev.universe_rank}/${ev.universe_total || 50}` : '';
+              const convCls = Number(ev.blended_conviction) >= 0 ? 'text-emerald-400' : 'text-rose-400';
+              const techCls = Number(ev.tech_score) >= 0 ? 'text-emerald-400' : 'text-rose-400';
+              const tiltCls = Number(ev.macro_tilt) >= 0 ? 'text-emerald-400' : 'text-rose-400';
+              const r21Cls = Number(ev.roc_21d_pct) >= 0 ? 'text-emerald-400' : 'text-rose-400';
+              const r63Cls = Number(ev.roc_63d_pct) >= 0 ? 'text-emerald-400' : 'text-rose-400';
+              const rfCls = Number(ev.rf_probability_pct) >= 50 ? 'text-emerald-300' : 'text-amber-300';
+              const corrStr = ev.max_corr_with_portfolio != null ? Number(ev.max_corr_with_portfolio).toFixed(2) : '--';
+              const flagsHtml = (ev.flags || []).length > 0
+                ? `<div class="pt-1 space-y-0.5">${ev.flags.map((f) => `<div class="text-[11px] text-amber-300">⚠ ${f}</div>`).join('')}</div>`
+                : '';
+              return `
+                <div class="bg-dark-bg/90 border border-dark-border rounded-xl p-3 space-y-2 text-slate-200">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div class="flex flex-wrap items-center gap-2">
+                      <span class="px-2 py-0.5 rounded-md text-[10px] font-bold border ${actPill}">${ev.action}</span>
+                      <span class="font-bold text-white">${ev.ticker}</span>
+                      <span class="text-[11px] text-dark-muted tnum">${fmtEur(ev.amount_eur)} · Post Wt ${Number(ev.post_weight_pct).toFixed(1)}%</span>
+                      ${rankTxt ? `<span class="px-1.5 py-0.5 rounded bg-dark-card border border-dark-border text-[10px] text-slate-300 tnum">${rankTxt}</span>` : ''}
+                    </div>
+                    <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold border ${verdPill}">${ev.verdict_label}</span>
+                  </div>
+                  <div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2 bg-dark-card/60 border border-dark-border/70 rounded-lg px-2.5 py-2 text-[11px] tnum">
+                    <div>
+                      <div class="text-[9px] uppercase text-dark-muted">RF Alpha Prob</div>
+                      <div class="font-semibold ${rfCls}">${Number(ev.rf_probability_pct).toFixed(1)}%</div>
+                    </div>
+                    <div>
+                      <div class="text-[9px] uppercase text-dark-muted">Tech Score</div>
+                      <div class="font-semibold ${techCls}">${Number(ev.tech_score) >= 0 ? '+' : ''}${Number(ev.tech_score).toFixed(3)}</div>
+                    </div>
+                    <div>
+                      <div class="text-[9px] uppercase text-dark-muted">Macro Tilt</div>
+                      <div class="font-semibold ${tiltCls}">${Number(ev.macro_tilt) >= 0 ? '+' : ''}${Number(ev.macro_tilt).toFixed(3)}</div>
+                    </div>
+                    <div>
+                      <div class="text-[9px] uppercase text-dark-muted">Conviction</div>
+                      <div class="font-bold ${convCls}">${Number(ev.blended_conviction) >= 0 ? '+' : ''}${Number(ev.blended_conviction).toFixed(3)}</div>
+                    </div>
+                    <div>
+                      <div class="text-[9px] uppercase text-dark-muted">RSI (14d)</div>
+                      <div class="font-semibold text-white">${Number(ev.rsi_14).toFixed(1)}</div>
+                    </div>
+                    <div>
+                      <div class="text-[9px] uppercase text-dark-muted">21D / 63D</div>
+                      <div class="font-semibold"><span class="${r21Cls}">${fmtPct(ev.roc_21d_pct, true)}</span> / <span class="${r63Cls}">${fmtPct(ev.roc_63d_pct, true)}</span></div>
+                    </div>
+                    <div>
+                      <div class="text-[9px] uppercase text-dark-muted">σ60d / Corr</div>
+                      <div class="font-semibold text-slate-200">${Number(ev.asset_vol_60d_pct).toFixed(1)}% / ${corrStr}</div>
+                    </div>
+                  </div>
+                  <p class="text-[11px] text-dark-muted leading-relaxed">${ev.summary_reason}</p>
+                  ${flagsHtml}
+                </div>`;
+            }).join('')}
+          </div>
+        </div>`;
     }
+
+    box.className = `p-3.5 rounded-xl border ${bannerCls} text-xs space-y-1.5`;
+    box.innerHTML = bannerHtml + evalCardsHtml;
   } catch (err) {
     showToast(`Audit error: ${err.message}`, 'error');
   }
